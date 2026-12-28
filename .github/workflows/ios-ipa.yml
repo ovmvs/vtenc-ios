@@ -17,7 +17,9 @@
 # Actions -> "iOS app (unsigned)" -> Run workflow -> download the `vtenc-ipa` artifact.
 #
 # Notes:
-#   * macos-15 is pinned on purpose: `macos-latest` moves and takes the Xcode version with it.
+#   * macos-15-intel is pinned on purpose: `macos-latest` moves and takes the Xcode version with it.
+#     It is the standard x64 macOS 15 runner, avoiding the arm64 macOS pool that failed to acquire a
+#     runner repeatedly on 2026-12-28.
 #   * Nothing is signed here.  That is what makes the free Apple ID path work: Sideloadly signs the
 #     unsigned IPA on Windows.
 #   * Public repositories run macOS minutes for free; a private repo pays 10x per minute.
@@ -38,7 +40,7 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
