@@ -186,8 +186,8 @@ struct ContentView: View {
                             Text("\(r.bytes) B")
                                 .font(.system(.body, design: .monospaced))
                                 .foregroundColor(r.bytes <= maxBytes ? .primary : .red)
-                            Text("L\(r.levelIdc)").font(.caption2).foregroundColor(.secondary)
-                            Text(r.usedHardware ? "HW" : "SW").font(.caption2).foregroundColor(.secondary)
+                            Text("L\(r.levelIdc)").font(.caption).foregroundColor(.secondary)
+                            Text(r.usedHardware ? "HW" : "SW").font(.caption).foregroundColor(.secondary)
                         }
                     }
                 }
