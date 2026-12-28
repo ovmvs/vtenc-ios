@@ -349,7 +349,9 @@ func loadResolutions() -> [Resolution] {
                 Resolution(width: 1280, height: 720, model: "")]
     }
     var out = [Resolution]()
-    for line in text.split(separator: "\n").dropFirst() {
+    // Swift treats CRLF as one grapheme, so split(separator: "\n") keeps the whole CSV as one line.
+    // Split on any newline character instead; the bundled CSV is generated on Windows with CRLF.
+    for line in text.split(whereSeparator: { $0.isNewline }).dropFirst() {
         let f = line.split(separator: ",", omittingEmptySubsequences: false)
         guard f.count >= 2, let w = Int(f[0]), let h = Int(f[1]) else { continue }
         let model = f.count > 2 ? String(f[2]) : ""
