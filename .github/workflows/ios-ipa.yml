@@ -1,0 +1,87 @@
+# .github/workflows/ios-ipa.yml
+#
+# Build the iPhone encoder app UNSIGNED on a GitHub-hosted macOS runner and hand back an .ipa that
+# Sideloadly / AltStore re-signs with a free Apple ID on Windows.  No Apple Developer account, no Mac.
+#
+# Repository layout (put this file at .github/workflows/ios-ipa.yml):
+#
+#     vtenc/Encoder.swift
+#     vtenc/ContentView.swift
+#     vtenc/AppDelegate.swift
+#     vtenc/LaunchScreen.storyboard
+#     vtenc/resolutions.csv
+#     vtenc/splash.png             (the design - optional, the app can import one instead)
+#     project.yml
+#     build-ipa.sh
+#
+# Actions -> "iOS app (unsigned)" -> Run workflow -> download the `vtenc-ipa` artifact.
+#
+# Notes:
+#   * macos-14 is pinned on purpose: `macos-latest` moves and takes the Xcode version with it.
+#   * Nothing is signed here.  That is what makes the free Apple ID path work: Sideloadly signs the
+#     unsigned IPA on Windows.
+#   * Public repositories run macOS minutes for free; a private repo pays 10x per minute.
+
+name: iOS app (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "CFBundleIdentifier (must be unique per device)"
+        required: false
+        default: "com.neza.vtenc"
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swiftc --version
+          ls /Applications | grep -i '^Xcode' || true
+
+      - name: Install XcodeGen
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
+
+      - name: Build unsigned IPA
+        run: |
+          chmod +x build-ipa.sh
+          ./build-ipa.sh
+
+      - name: Apply the bundle id for this run
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${{ github.event.inputs.bundle_id }}" \
+              Payload/vtenc.app/Info.plist
+          chmod +x Payload/vtenc.app/vtenc
+          rm -f vtenc-unsigned.ipa
+          # -X keeps the extra attributes (the executable bit) that a re-signer needs
+          zip -qrX vtenc-unsigned.ipa Payload
+          echo "bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/vtenc.app/Info.plist)"
+          echo "min iOS:   $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Payload/vtenc.app/Info.plist)"
+
+      - name: Report
+        run: |
+          echo "### vtenc app" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ls -l vtenc-unsigned.ipa >> "$GITHUB_STEP_SUMMARY"
+          /usr/libexec/PlistBuddy -c "Print" Payload/vtenc.app/Info.plist >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vtenc-ipa
+          path: vtenc-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
