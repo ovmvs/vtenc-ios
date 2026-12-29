@@ -265,11 +265,14 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     standardUsage42["Usage"] = 42
     let standardHardware = base
 
+    // Hardware is requested first on purpose.  With the default-selection candidate the session
+    // reported SW, and changing AverageBitRate from 800 to 200 kbps left the IDR at the same
+    // 21,450-byte payload.  The hardware ftvc encoder is the path that has active rate control.
     return [
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
-                               specification: ftvcNative, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware",
                                specification: ftvcHardware38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (default selection)",
+                               specification: ftvcNative, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
                                specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
