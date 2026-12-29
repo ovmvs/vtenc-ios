@@ -37,8 +37,9 @@ struct EncodeSettings {
     var gop          = 60          // like a mirroring session; 1 = all-intra
     var profile      = "high"      // fixed: the real parameter sets require High
     var level        = "auto"      // fixed: the real parameter sets require auto level
-    // The ftvc single-frame path ignores AverageBitRate/DataRateLimits: 800 and 200 kbps produced
-    // the same 21,450 B IDR.  Quality is the effective quantiser control for this still path.
+    // The public ftvc single-frame path ignores AverageBitRate/DataRateLimits (800 and 200 kbps
+    // produced the same 21,450 B IDR) and rejects Quality.  VideoProcessing VCP is the full AirPlay
+    // encoder session, so it is tried first; these controls remain the user's knobs for that path.
     var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
@@ -65,6 +66,7 @@ struct EncodeResult {
     var dataRateLimitSeconds = 0.0
     var candidateName = ""
     var setupDiagnostics = [String]()
+    var supportedKnobs = [String]()
     var fileName = ""
     var fileURL: URL?
 }
@@ -175,6 +177,7 @@ struct RawEncode {
     var usedHardware = false
     var diagnostics = [String]()
     var candidateName = ""
+    var supportedKnobs = [String]()
     var total: Int {
         let parameterSetBytes = (sps.isEmpty ? 0 : 4 + sps.count) + (pps.isEmpty ? 0 : 4 + pps.count)
         return parameterSetBytes + idr.count
@@ -588,6 +591,39 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     return raw
 }
 
+/// Which rate/quality controls does this encoder session actually expose?  The public ftvc
+/// session accepts AverageBitRate without applying it, so the returned property dictionary is the
+/// authority for deciding which knob can work before we add another guess.
+private func supportedEncoderKnobs(_ session: VTCompressionSession) -> [String] {
+    var names = Set<String>()
+    let needles = ["quality", "qp", "bitrate", "datarate", "preset"]
+
+    var rawProperties: CFDictionary?
+    if VTSessionCopySupportedPropertyDictionary(session, &rawProperties) == noErr,
+       let rawProperties = rawProperties {
+        let properties = rawProperties as NSDictionary
+        for key in properties.allKeys {
+            guard let name = key as? String else { continue }
+            if needles.contains(where: { name.localizedCaseInsensitiveContains($0) }) {
+                names.insert(name)
+            }
+        }
+    }
+
+    var rawPresets: CFTypeRef?
+    if VTSessionCopyProperty(session,
+                             key: kVTCompressionPropertyKey_SupportedPresetDictionaries,
+                             allocator: kCFAllocatorDefault,
+                             valueOut: &rawPresets) == noErr,
+       let rawPresets = rawPresets,
+       let presets = rawPresets as? NSDictionary {
+        for key in presets.allKeys {
+            if let name = key as? String { names.insert("preset:" + name) }
+        }
+    }
+    return names.sorted()
+}
+
 private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                            settings s: EncodeSettings,
                            candidate: PresetEncoderCandidate) throws -> RawEncode {
@@ -611,6 +647,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     guard status == noErr, let vt = session else { throw EncoderError.noSession }
     defer { VTCompressionSessionInvalidate(vt) }
 
+    let supportedKnobs = supportedEncoderKnobs(vt)
     var propertyDiagnostics = [String]()
     // CarPlay sets EncoderUsage immediately after creating its ftvc session, before the shape and
     // rate properties.  Keep that order: the legacy path is selected by this property.
@@ -676,6 +713,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         var out = RawEncode()
         out.usedHardware = usedHW
         out.diagnostics = propertyDiagnostics
+        out.supportedKnobs = supportedKnobs
         for index in 0..<2 {
             var ptr: UnsafePointer<UInt8>?
             var size = 0, count = 0
@@ -740,17 +778,6 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 settings s: EncodeSettings) throws -> RawEncode {
     try validatePresetSettings(s)
     var failures = [String]()
-    for candidate in presetEncoderCandidates() {
-        do {
-            var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
-                                                   settings: s, candidate: candidate)
-            try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
-            raw.candidateName = candidate.name
-            return raw
-        } catch {
-            failures.append("\(candidate.name): \(encoderFailureDetail(error))")
-        }
-    }
     do {
         let api = try VCPPresetAPI.load()
         for candidate in vcpPresetCandidates() {
@@ -766,6 +793,17 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         }
     } catch {
         failures.append("VideoProcessing API: \(encoderFailureDetail(error))")
+    }
+    for candidate in presetEncoderCandidates() {
+        do {
+            var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+                                                   settings: s, candidate: candidate)
+            try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+            raw.candidateName = candidate.name
+            return raw
+        } catch {
+            failures.append("\(candidate.name): \(encoderFailureDetail(error))")
+        }
     }
     throw EncoderError.encodeFailed(
         "no VideoToolbox encoder configuration produced the real-stream SPS/PPS:\n"
@@ -816,6 +854,7 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.dataRateLimitSeconds = settings.dataRateLimitSeconds
     res.candidateName = out.candidateName
     res.setupDiagnostics = out.diagnostics
+    res.supportedKnobs = out.supportedKnobs
     res.fileName = url.lastPathComponent
     res.fileURL = url
     return res

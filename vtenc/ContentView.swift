@@ -145,7 +145,7 @@ struct ContentView: View {
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                     }
-                    Text("当前 ftfc 单帧路径的实际画质由 Quality 控制；AverageBitRate/DataRateLimits 不会改变这条路径的单帧 IDR。")
+                    Text("优先使用完整 VideoProcessing VCP 编码链路；公开 ftfc 会忽略码率并拒绝 Quality。下方参数仅在所选路径接受时生效。")
                         .font(.caption).foregroundColor(.secondary)
                     HStack { Text("Profile"); Spacer(); Text("High（固定）").foregroundColor(.secondary) }
                     HStack { Text("Level"); Spacer(); Text("Auto（固定）").foregroundColor(.secondary) }
@@ -313,6 +313,9 @@ struct ContentView: View {
                         "SPS \(res.spsBytes) B / PPS \(res.ppsBytes) B / IDR \(res.idrBytes) B"
                     if !res.setupDiagnostics.isEmpty {
                         summary += "；未接受属性：" + res.setupDiagnostics.joined(separator: ", ")
+                    }
+                    if !res.supportedKnobs.isEmpty {
+                        summary += "；支持属性：" + res.supportedKnobs.joined(separator: ", ")
                     }
                     self.message = summary
                 }
