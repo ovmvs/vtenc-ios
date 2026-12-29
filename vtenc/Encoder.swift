@@ -375,11 +375,18 @@ private struct VCPPresetCandidate {
     let name: String
     let codecType: CMVideoCodecType
     let usage: Int?
+    var lowLatency = false
 }
 
 private func vcpPresetCandidates() -> [VCPPresetCandidate] {
     let ftvc: CMVideoCodecType = 0x66747663
     return [
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38 + low-latency",
+                           codecType: ftvc, usage: 38, lowLatency: true),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42 + low-latency",
+                           codecType: ftvc, usage: 42, lowLatency: true),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 1 + low-latency",
+                           codecType: ftvc, usage: 1, lowLatency: true),
         VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38",
                            codecType: ftvc, usage: 38),
         VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42",
@@ -484,7 +491,7 @@ private final class VCPPresetOutput {
     }
 }
 
-private func vcpPresetSpecification(usage: Int?) -> [String: Any] {
+private func vcpPresetSpecification(usage: Int?, lowLatency: Bool) -> [String: Any] {
     let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
     let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
     var specification: [String: Any] = [
@@ -497,6 +504,10 @@ private func vcpPresetSpecification(usage: Int?) -> [String: Any] {
         // The create-time key is the encoder-specification spelling.  The session-property spelling
         // below is "EncoderUsage"; both are needed by the streaming path on current iOS.
         specification["Usage"] = NSNumber(value: usage)
+    }
+    if lowLatency {
+        // MaxAllowedFrameQP is expected to work only in the low-latency rate-control mode.
+        specification["EnableLowLatencyRateControl"] = true
     }
     return specification
 }
@@ -546,7 +557,7 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     var created: Unmanaged<AnyObject>?
     let createStatus = api.create(
         kCFAllocatorDefault, Int32(width), Int32(height), candidate.codecType,
-        vcpPresetSpecification(usage: candidate.usage) as CFDictionary,
+        vcpPresetSpecification(usage: candidate.usage, lowLatency: candidate.lowLatency) as CFDictionary,
         attributes as CFDictionary, nil, VCPPresetOutput.callback, refcon.toOpaque(), &created)
     guard createStatus == noErr else {
         refcon.release()
