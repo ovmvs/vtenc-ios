@@ -18,9 +18,8 @@
 # Actions -> "iOS app (unsigned)" -> Run workflow -> download the `vtenc-ipa` artifact.
 #
 # Notes:
-#   * macos-15-intel is pinned on purpose: `macos-latest` moves and takes the Xcode version with it.
-#     It is the standard x64 macOS 15 runner, avoiding the arm64 macOS pool that failed to acquire a
-#     runner repeatedly on 2026-12-28.
+#   * xcode-27 is pinned on purpose: the app targets iOS 27 and needs the iOS 27 SDK.  Do not use a
+#     floating runner label, whose Xcode version can move underneath the project.
 #   * Nothing is signed here.  That is what makes the free Apple ID path work: Sideloadly signs the
 #     unsigned IPA on Windows.
 #   * Public repositories run macOS minutes for free; a private repo pays 10x per minute.
@@ -41,7 +40,7 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

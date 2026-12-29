@@ -1,9 +1,7 @@
-//  AppDelegate.swift — the iOS 13 floor: scene lifecycle instead of the SwiftUI `@main App`.
+//  AppDelegate.swift — the scene lifecycle for the iOS 27 app.
 //
-//  `@main struct X: App` needs iOS 14, and the point of this file is to run on older test phones.
-//  The scene lifecycle below is iOS 13 and still the modern path (it is what the system expects on
-//  current iOS too, unlike the pre-scene app delegate).  No storyboard for the UI: the window hosts
-//  ContentView directly.
+//  The scene lifecycle is what the system expects, unlike the pre-scene app delegate.  No storyboard
+//  for the UI: the window hosts ContentView directly.
 
 import UIKit
 import SwiftUI

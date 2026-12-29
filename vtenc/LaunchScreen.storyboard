@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-    LaunchScreen.storyboard — required on iOS 13 to get a full-size window.
+    LaunchScreen.storyboard — Interface Builder launch screen resource.
 
-    Without a launch storyboard (or the iOS 14+ UILaunchScreen dictionary) the system may run the app
-    letterboxed at 320x480 on older devices.  This is the smallest storyboard that satisfies the
-    requirement: one plain view controller with the system background colour and no content.
+    Keep this resource alongside UILaunchScreen.  It is the smallest storyboard that satisfies the
+    launch-screen requirement: one plain view controller with the system background colour and no
+    content.
 -->
 <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0"
           toolsVersion="17701" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none"

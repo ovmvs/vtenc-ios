@@ -1,18 +1,7 @@
-//  ContentView.swift — the on-iPhone UI for the preset encoder, written for iOS 13.
+//  ContentView.swift — the on-iPhone UI for the preset encoder, deployment target iOS 27.
 //
 //  One screen: pick the design (bundled or imported), set the knobs, hit "Encode current PNG",
 //  then share the single output off the phone (AirDrop / Files).
-//
-//  iOS 13 CONSTRAINTS THIS FILE RESPECTS (each one would otherwise force iOS 14/15/16):
-//    NavigationStack        -> NavigationView + StackNavigationViewStyle
-//    Section("title")       -> Section(header: Text("title"))
-//    .foregroundStyle       -> .foregroundColor
-//    ProgressView           -> the little bar below (GeometryReader)
-//    .task                  -> .onAppear
-//    ShareLink              -> ShareSheet (UIActivityViewController)
-//    .fileImporter          -> DocumentPicker (UIDocumentPickerViewController)
-//    .monospaced()          -> Font.system(_:design: .monospaced)
-//    Swift concurrency      -> GCD, so no back-deployment questions at all
 //
 //  Output: one Annex-B file at the imported PNG's pixel dimensions, in Documents/vtenc-out.
 //  On the PC: python _verify_h264_preset.py 1280x720.h264
@@ -230,7 +219,7 @@ struct ContentView: View {
         message = "把设计图作为 splash.png 加进 App bundle，或点“导入 PNG…”"
     }
 
-    // MARK: - current PNG (GCD: iOS 13, no concurrency back-deployment questions)
+    // MARK: - current PNG
 
     private func currentSettings() -> EncodeSettings? {
         guard let fps = Int(fpsText.trimmingCharacters(in: .whitespacesAndNewlines)), fps > 0 else {

@@ -22,7 +22,6 @@
 
 import Foundation
 import CoreGraphics
-import CoreImage
 import CoreVideo
 import VideoToolbox
 import UIKit
@@ -78,8 +77,7 @@ enum EncoderError: LocalizedError {
 //==================================================================================================
 
 /// Draw the image into a BGRA buffer at exactly w x h, then convert to 4:2:0 with Apple's
-/// VTPixelTransferSession on iOS 16+; older systems use Core Image because that session API was not
-/// public until iOS 16.
+/// VTPixelTransferSession.
 func makePixelBuffer(_ image: CGImage, width: Int, height: Int, fullRange: Bool) throws -> CVPixelBuffer {
     let attrs: [String: Any] = [ kCVPixelBufferIOSurfacePropertiesKey as String: [:] ]
     var bgra: CVPixelBuffer?
@@ -108,18 +106,11 @@ func makePixelBuffer(_ image: CGImage, width: Int, height: Int, fullRange: Bool)
     guard CVPixelBufferCreate(nil, width, height, fmt, attrs as CFDictionary, &yuv) == kCVReturnSuccess,
     let dst = yuv else { throw EncoderError.pixelBuffer }
 
-    if #available(iOS 16.0, *) {
-        var transfer: VTPixelTransferSession?
-        guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) == noErr,
-              let ts = transfer else { throw EncoderError.pixelBuffer }
-        guard VTPixelTransferSessionTransferImage(ts, from: src, to: dst) == noErr else {
-            throw EncoderError.pixelBuffer
-        }
-    } else {
-        // The deployment target is iOS 13, below VTPixelTransferSession's iOS 16 introduction.
-        // CIContext has rendered into 4:2:0 CVPixelBuffers since iOS 5 and keeps old devices usable.
-        let ci = CIImage(cvPixelBuffer: src)
-        CIContext(options: nil).render(ci, to: dst)
+    var transfer: VTPixelTransferSession?
+    guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) == noErr,
+          let ts = transfer else { throw EncoderError.pixelBuffer }
+    guard VTPixelTransferSessionTransferImage(ts, from: src, to: dst) == noErr else {
+        throw EncoderError.pixelBuffer
     }
     // These are the real streams' VUI values: BT.709 primaries/transfer, BT.601 matrix, full range.
     // VideoToolbox derives video_signal_type/colour_description in its SPS from these attachments.
@@ -243,15 +234,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
 
     var hwRef: CFTypeRef?
     var usedHW = false
-    let hwKey: CFString
-    if #available(iOS 17.4, *) {
-        hwKey = kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder
-    } else {
-        // The constant is only exposed in the iOS 17.4 SDK. The underlying property key has the same
-        // string value; an encoder that does not implement it returns an error, which leaves usedHW false.
-        hwKey = "UsingHardwareAcceleratedVideoEncoder" as CFString
-    }
-    if VTSessionCopyProperty(vt, key: hwKey,
+    if VTSessionCopyProperty(vt, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
                              allocator: kCFAllocatorDefault, valueOut: &hwRef) == noErr,
        let flag = hwRef as? Bool, flag { usedHW = true }
 

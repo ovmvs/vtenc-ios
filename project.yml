@@ -17,16 +17,15 @@
 # The app is built UNSIGNED (CODE_SIGNING_ALLOWED=NO): signing happens on the Windows side with
 # Sideloadly + your Apple ID, which is what makes the whole path Mac-free.  See SIDELOAD_WINDOWS.md.
 #
-# DEPLOYMENT TARGET IS iOS 13: every API in the Swift files is iOS 13 (see the list at the top of
-# ContentView.swift).  The UI therefore uses the scene lifecycle (AppDelegate.swift) rather than the
-# SwiftUI `@main App`, which needs iOS 14.
+# DEPLOYMENT TARGET IS iOS 27.  The encoder uses VideoToolbox's current low-latency and hardware
+# property keys directly, without older-iOS compatibility fallbacks.
 
 name: vtenc
 
 options:
   bundleIdPrefix: com.neza
   deploymentTarget:
-    iOS: "13.0"
+    iOS: "27.0"
   createIntermediateGroups: true
   settingPresets: all
 
@@ -54,15 +53,13 @@ targets:
         CFBundleDisplayName: vtenc
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
-        # iOS 13 launch screen.  Keep UILaunchScreen (empty dict) too: iOS 14+ prefers it and ignores
-        # the storyboard; older systems use the storyboard.
+        # Keep UILaunchScreen for current iOS and the storyboard as an Interface Builder resource.
         UILaunchStoryboardName: LaunchScreen
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        # Scene lifecycle (iOS 13+): AppDelegate returns this configuration and SceneDelegate makes
-        # the window.  Without the manifest the app falls back to the pre-scene delegate.
+        # Scene lifecycle: AppDelegate returns this configuration and SceneDelegate makes the window.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:
