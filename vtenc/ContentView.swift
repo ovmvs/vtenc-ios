@@ -317,6 +317,9 @@ struct ContentView: View {
                     if !res.supportedKnobs.isEmpty {
                         summary += "；支持属性：" + res.supportedKnobs.joined(separator: ", ")
                     }
+                    if !res.appliedKnobs.isEmpty {
+                        summary += "；已接受属性：" + res.appliedKnobs.joined(separator: ", ")
+                    }
                     self.message = summary
                 }
             } catch {

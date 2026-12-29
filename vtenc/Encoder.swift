@@ -67,6 +67,7 @@ struct EncodeResult {
     var candidateName = ""
     var setupDiagnostics = [String]()
     var supportedKnobs = [String]()
+    var appliedKnobs = [String]()
     var fileName = ""
     var fileURL: URL?
 }
@@ -178,6 +179,7 @@ struct RawEncode {
     var diagnostics = [String]()
     var candidateName = ""
     var supportedKnobs = [String]()
+    var appliedKnobs = [String]()
     var total: Int {
         let parameterSetBytes = (sps.isEmpty ? 0 : 4 + sps.count) + (pps.isEmpty ? 0 : 4 + pps.count)
         return parameterSetBytes + idr.count
@@ -198,6 +200,9 @@ private struct PresetEncoderCandidate {
 private func presetSharedProperties() -> [String: CFTypeRef] {
     return [
         kVTCompressionPropertyKey_ReferenceBufferCount as String: NSNumber(value: 4),
+        // The private VCP path rejects Quality on iOS 27.1.  Apple's ScreenSharing VCP path uses
+        // MaxAllowedFrameQP instead; the current single-frame stream is QP 28, so cap it at 24.
+        kVTCompressionPropertyKey_MaxAllowedFrameQP as String: NSNumber(value: 24),
         kVTCompressionPropertyKey_ColorPrimaries as String:
             kCVImageBufferColorPrimaries_ITU_R_709_2 as CFString,
         kVTCompressionPropertyKey_TransferFunction as String:
@@ -557,6 +562,7 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     }
 
     var diagnostics = [String]()
+    var applied = [String]()
     var properties = vcpPresetProperties(settings: s, usage: candidate.usage)
     // Let VideoProcessing choose its streaming encoder mode before applying rate/shape properties.
     if let usage = properties.removeValue(forKey: "EncoderUsage") {
@@ -565,7 +571,11 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     }
     for (key, value) in properties {
         let status = api.setProperty(session, key as CFString, value)
-        if status != noErr { diagnostics.append("\(key)=\(status)") }
+        if status != noErr {
+            diagnostics.append("\(key)=\(status)")
+        } else if isQualityKnob(key) {
+            applied.append(key)
+        }
     }
 
     let pts = CMTime(value: 0, timescale: CMTimeScale(s.fps))
@@ -588,7 +598,13 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     }
     var raw = encodedOutput
     raw.diagnostics = diagnostics
+    raw.appliedKnobs = applied
     return raw
+}
+
+private func isQualityKnob(_ name: String) -> Bool {
+    let needles = ["quality", "qp", "bitrate", "datarate", "preset"]
+    return needles.contains(where: { name.localizedCaseInsensitiveContains($0) })
 }
 
 /// Which rate/quality controls does this encoder session actually expose?  The public ftvc
@@ -649,6 +665,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     defer { VTCompressionSessionInvalidate(vt) }
 
     let supportedKnobs = supportedEncoderKnobs(vt)
+    var appliedKnobs = [String]()
     var propertyDiagnostics = [String]()
     // CarPlay sets EncoderUsage immediately after creating its ftvc session, before the shape and
     // rate properties.  Keep that order: the legacy path is selected by this property.
@@ -679,6 +696,8 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         let propertyStatus = VTSessionSetProperty(vt, key: key as CFString, value: value)
         if propertyStatus != noErr {
             propertyDiagnostics.append("\(key)=\(propertyStatus)")
+        } else if isQualityKnob(key) {
+            appliedKnobs.append(key)
         }
     }
     for (key, value) in candidate.properties {
@@ -686,6 +705,8 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         let propertyStatus = VTSessionSetProperty(vt, key: key as CFString, value: value)
         if propertyStatus != noErr {
             propertyDiagnostics.append("\(key)=\(propertyStatus)")
+        } else if isQualityKnob(key) {
+            appliedKnobs.append(key)
         }
     }
     guard VTCompressionSessionPrepareToEncodeFrames(vt) == noErr else { throw EncoderError.noSession }
@@ -715,6 +736,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         out.usedHardware = usedHW
         out.diagnostics = propertyDiagnostics
         out.supportedKnobs = supportedKnobs
+        out.appliedKnobs = appliedKnobs
         for index in 0..<2 {
             var ptr: UnsafePointer<UInt8>?
             var size = 0, count = 0
@@ -856,6 +878,7 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.candidateName = out.candidateName
     res.setupDiagnostics = out.diagnostics
     res.supportedKnobs = out.supportedKnobs
+    res.appliedKnobs = out.appliedKnobs
     res.fileName = url.lastPathComponent
     res.fileURL = url
     return res
