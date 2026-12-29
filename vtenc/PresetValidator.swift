@@ -22,6 +22,14 @@ private func presetCheckFailure(_ message: String) -> EncoderError {
     return .encodeFailed("preset check: \(message)")
 }
 
+private func presetCheckDetail(_ error: Error) -> String {
+    guard case let EncoderError.encodeFailed(message) = error else {
+        return error.localizedDescription
+    }
+    let prefix = "preset check: "
+    return message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
+}
+
 private func presetHex(_ bytes: [UInt8]) -> String {
     return bytes.map { String(format: "%02X", $0) }.joined()
 }
@@ -275,7 +283,8 @@ func validateEncodedPreset(_ raw: RawEncode, expectedWidth: Int, expectedHeight:
         try presetCheckSPS(raw.sps, width: expectedWidth, height: expectedHeight)
         try presetCheckIDR(raw.idr)
     } catch {
+        let diagnostics = raw.diagnostics.isEmpty ? "" : "; setup=\(raw.diagnostics.joined(separator: ","))"
         throw presetCheckFailure(
-            "\(error.localizedDescription); encoder SPS=\(presetHex(raw.sps)) PPS=\(presetHex(raw.pps))")
+            "\(presetCheckDetail(error)); encoder SPS=\(presetHex(raw.sps)) PPS=\(presetHex(raw.pps))\(diagnostics)")
     }
 }

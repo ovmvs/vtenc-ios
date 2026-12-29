@@ -163,6 +163,7 @@ struct RawEncode {
     // user-data SEI before the IDR; the preset format is SPS + PPS + IDR, so non-VCL NALs are dropped.
     var idr = [UInt8]()
     var usedHardware = false
+    var diagnostics = [String]()
     var total: Int {
         let parameterSetBytes = (sps.isEmpty ? 0 : 4 + sps.count) + (pps.isEmpty ? 0 : 4 + pps.count)
         return parameterSetBytes + idr.count
@@ -171,29 +172,77 @@ struct RawEncode {
     var levelIdc: UInt8 { sps.count > 3 ? sps[3] : 0 }
 }
 
+private struct PresetEncoderCandidate {
+    let name: String
+    let specification: [String: Any]
+    let properties: [String: CFTypeRef]
+}
+
 /// VideoToolbox encoder configurations tried in order.  The first one whose own output matches the
 /// real streams wins.  The private keys are the VCP/low-latency path used by Apple's streaming
 /// frameworks; an unsupported key simply makes that candidate fail and the next one is tried.
-private func presetEncoderSpecifications() -> [[String: Any]] {
+private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
     let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
     let base: [String: Any] = [hardware: true, requireHardware: true]
+    let rtvc = "com.apple.videotoolbox.videoencoder.h264.rtvc"
 
+    // The real stream has four references and this VUI colour triplet.  These are set as session
+    // properties (not just as pixel-buffer attachments, which the low-latency encoder ignores).
+    let shared: [String: CFTypeRef] = [
+        kVTCompressionPropertyKey_ReferenceBufferCount as String: NSNumber(value: 4),
+        kVTCompressionPropertyKey_ColorPrimaries as String:
+            kCVImageBufferColorPrimaries_ITU_R_709_2 as CFString,
+        kVTCompressionPropertyKey_TransferFunction as String:
+            kCVImageBufferTransferFunction_ITU_R_709_2 as CFString,
+        kVTCompressionPropertyKey_YCbCrMatrix as String:
+            kCVImageBufferYCbCrMatrix_ITU_R_601_4 as CFString,
+    ]
+
+    var vcpVT = base
+    vcpVT[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
+    vcpVT["EnableLowLatencyRateControl"] = true
+    vcpVT["Usage"] = 1
+    var vcpProperties = shared
+    vcpProperties["Usage"] = NSNumber(value: 1)
+    var vcpRequired = base
+    vcpRequired[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
+    vcpRequired["RequiredLowLatency"] = true
+    vcpRequired["Usage"] = 1
+    var vcpOnly = base
+    vcpOnly[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
+    vcpOnly["Usage"] = 1
     var publicLowLatency = base
     publicLowLatency["EnableLowLatencyRateControl"] = true
-    var vcpLowLatency = base
-    vcpLowLatency["RequiredLowLatency"] = true
-    vcpLowLatency["Usage"] = 1
-    var combined = publicLowLatency
-    combined["RequiredLowLatency"] = true
-    combined["Usage"] = 1
     let standardHardware = base
-    return [publicLowLatency, vcpLowLatency, combined, standardHardware]
+    var delayed = publicLowLatency
+    delayed["Usage"] = 1
+    var delayedProperties = shared
+    delayedProperties["Usage"] = NSNumber(value: 1)
+    delayedProperties[kVTCompressionPropertyKey_MaxFrameDelayCount as String] =
+        NSNumber(value: 4)
+
+    return [
+        PresetEncoderCandidate(name: "VCP rtvc + Usage (no latency key)", specification: vcpOnly,
+                               properties: vcpProperties),
+        PresetEncoderCandidate(name: "VCP rtvc + Usage", specification: vcpVT,
+                               properties: vcpProperties),
+        PresetEncoderCandidate(name: "RequiredLowLatency rtvc + Usage", specification: vcpRequired,
+                               properties: vcpProperties),
+        PresetEncoderCandidate(name: "public low-latency + Usage", specification: publicLowLatency,
+                               properties: vcpProperties),
+        PresetEncoderCandidate(name: "public low-latency", specification: publicLowLatency,
+                               properties: shared),
+        PresetEncoderCandidate(name: "public low-latency + frame delay 4", specification: delayed,
+                               properties: delayedProperties),
+        PresetEncoderCandidate(name: "standard real-time", specification: standardHardware,
+                               properties: shared),
+    ]
 }
 
 private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                            settings s: EncodeSettings,
-                           encoderSpecification: [String: Any]) throws -> RawEncode {
+                           candidate: PresetEncoderCandidate) throws -> RawEncode {
     var session: VTCompressionSession?
     let sourceAttributes: [String: Any] = [
         kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
@@ -205,7 +254,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
                                             width: Int32(width), height: Int32(height),
                                             codecType: kCMVideoCodecType_H264,
-                                            encoderSpecification: encoderSpecification as CFDictionary,
+                                            encoderSpecification: candidate.specification as CFDictionary,
                                             imageBufferAttributes: sourceAttributes as CFDictionary,
                                             compressedDataAllocator: nil,
                                             outputCallback: nil,
@@ -230,6 +279,13 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
           NSNumber(value: s.dataRateLimitSeconds) ] as CFArray
     VTSessionSetProperties(vt, propertyDictionary: props as CFDictionary)
+    var propertyDiagnostics = [String]()
+    for (key, value) in candidate.properties {
+        let propertyStatus = VTSessionSetProperty(vt, key: key as CFString, value: value)
+        if propertyStatus != noErr {
+            propertyDiagnostics.append("\(key)=\(propertyStatus)")
+        }
+    }
     guard VTCompressionSessionPrepareToEncodeFrames(vt) == noErr else { throw EncoderError.noSession }
 
     var hwRef: CFTypeRef?
@@ -254,6 +310,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         }
         var out = RawEncode()
         out.usedHardware = usedHW
+        out.diagnostics = propertyDiagnostics
         for index in 0..<2 {
             var ptr: UnsafePointer<UInt8>?
             var size = 0, count = 0
@@ -306,24 +363,31 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     return r
 }
 
+private func encoderFailureDetail(_ error: Error) -> String {
+    guard case let EncoderError.encodeFailed(message) = error else {
+        return error.localizedDescription
+    }
+    let prefix = "preset check: "
+    return message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
+}
+
 func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 settings s: EncodeSettings) throws -> RawEncode {
     try validatePresetSettings(s)
     var failures = [String]()
-    for specification in presetEncoderSpecifications() {
+    for candidate in presetEncoderCandidates() {
         do {
-            let candidate = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
-                                              settings: s,
-                                              encoderSpecification: specification)
-            try validateEncodedPreset(candidate, expectedWidth: width, expectedHeight: height)
-            return candidate
+            let raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+                                                   settings: s, candidate: candidate)
+            try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+            return raw
         } catch {
-            failures.append(error.localizedDescription)
+            failures.append("\(candidate.name): \(encoderFailureDetail(error))")
         }
     }
     throw EncoderError.encodeFailed(
-        "no VideoToolbox encoder configuration produced the real-stream SPS/PPS: "
-        + failures.joined(separator: " | "))
+        "no VideoToolbox encoder configuration produced the real-stream SPS/PPS:\n"
+        + failures.joined(separator: "\n"))
 }
 
 //==================================================================================================
