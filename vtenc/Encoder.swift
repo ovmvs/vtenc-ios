@@ -37,8 +37,10 @@ struct EncodeSettings {
     var gop          = 60          // like a mirroring session; 1 = all-intra
     var profile      = "high"      // fixed: the real parameter sets require High
     var level        = "auto"      // fixed: the real parameter sets require auto level
-    var averageBitrateKbps = 800   // kVTCompressionPropertyKey_AverageBitRate, in kbps
-    var dataRateLimitKbps = 800    // first DataRateLimits value before bytes/s conversion
+    // 720p60 UI text: 800 kbps visibly softened the card's rounded corners.  4 Mbps average and
+    // 8 Mbps peak are within the captured stream's Level 3.2 budget and give the IDR enough headroom.
+    var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
+    var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
     var dataRateLimitSeconds = 1.0 // second DataRateLimits value
     var temporal     = true        // P frames allowed (GOP > 1)
     var reorder      = false       // B frames: never for mirroring
@@ -57,6 +59,10 @@ struct EncodeResult {
     var levelIdc: UInt8 = 0
     var usedHardware = false
     var averageBitrateKbps = 0
+    var peakBitrateKbps = 0
+    var dataRateLimitSeconds = 0.0
+    var candidateName = ""
+    var setupDiagnostics = [String]()
     var fileName = ""
     var fileURL: URL?
 }
@@ -166,6 +172,7 @@ struct RawEncode {
     var idr = [UInt8]()
     var usedHardware = false
     var diagnostics = [String]()
+    var candidateName = ""
     var total: Int {
         let parameterSetBytes = (sps.isEmpty ? 0 : 4 + sps.count) + (pps.isEmpty ? 0 : 4 + pps.count)
         return parameterSetBytes + idr.count
@@ -556,8 +563,9 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     }
 
     let pts = CMTime(value: 0, timescale: CMTimeScale(s.fps))
+    let frameDuration = CMTime(value: 1, timescale: CMTimeScale(s.fps))
     let frameProperties: [String: Any] = [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true]
-    let encodeStatus = api.encode(session, pixelBuffer, pts, .invalid,
+    let encodeStatus = api.encode(session, pixelBuffer, pts, frameDuration,
                                   frameProperties as CFDictionary, nil, nil)
     guard encodeStatus == noErr else {
         throw EncoderError.encodeFailed(
@@ -607,22 +615,30 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         let usageStatus = VTSessionSetProperty(vt, key: "EncoderUsage" as CFString, value: usage)
         if usageStatus != noErr { propertyDiagnostics.append("EncoderUsage=\(usageStatus)") }
     }
-    var props: [String: Any] = [
+    let entropy: CFString = s.cabac ? kVTH264EntropyMode_CABAC : kVTH264EntropyMode_CAVLC
+    var props: [String: CFTypeRef] = [
         kVTCompressionPropertyKey_ProfileLevel as String:
             (levelConstant(profile: s.profile, level: s.level) ?? profileConstant(s.profile)),
-        kVTCompressionPropertyKey_AllowFrameReordering as String: s.reorder,
-        kVTCompressionPropertyKey_AllowTemporalCompression as String: s.temporal,
-        kVTCompressionPropertyKey_MaxKeyFrameInterval as String: s.gop,
-        kVTCompressionPropertyKey_RealTime as String: true,
-        kVTCompressionPropertyKey_ExpectedFrameRate as String: s.fps,
-        kVTCompressionPropertyKey_H264EntropyMode as String:
-            s.cabac ? kVTH264EntropyMode_CABAC : kVTH264EntropyMode_CAVLC,
-        kVTCompressionPropertyKey_AverageBitRate as String: s.averageBitrateKbps * 1000,
+        kVTCompressionPropertyKey_AllowFrameReordering as String: NSNumber(value: s.reorder),
+        kVTCompressionPropertyKey_AllowTemporalCompression as String: NSNumber(value: s.temporal),
+        kVTCompressionPropertyKey_MaxKeyFrameInterval as String: NSNumber(value: s.gop),
+        kVTCompressionPropertyKey_RealTime as String: NSNumber(value: true),
+        kVTCompressionPropertyKey_ExpectedFrameRate as String: NSNumber(value: s.fps),
+        kVTCompressionPropertyKey_H264EntropyMode as String: entropy,
+        kVTCompressionPropertyKey_AverageBitRate as String:
+            NSNumber(value: s.averageBitrateKbps * 1000),
     ]
     props[kVTCompressionPropertyKey_DataRateLimits as String] =
         [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
           NSNumber(value: s.dataRateLimitSeconds) ] as CFArray
-    VTSessionSetProperties(vt, propertyDictionary: props as CFDictionary)
+    // Set each property separately and keep the failures: the legacy ftvc path supports a subset,
+    // and a dictionary call can hide that AverageBitRate/DataRateLimits never took effect.
+    for (key, value) in props {
+        let propertyStatus = VTSessionSetProperty(vt, key: key as CFString, value: value)
+        if propertyStatus != noErr {
+            propertyDiagnostics.append("\(key)=\(propertyStatus)")
+        }
+    }
     for (key, value) in candidate.properties {
         if key == "EncoderUsage" { continue }
         let propertyStatus = VTSessionSetProperty(vt, key: key as CFString, value: value)
@@ -642,10 +658,11 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     var raw: RawEncode?
     var failure: String?
     let pts = CMTime(value: 0, timescale: CMTimeScale(s.fps))
+    let frameDuration = CMTime(value: 1, timescale: CMTimeScale(s.fps))
     let frameProps: [String: Any] = [ kVTEncodeFrameOptionKey_ForceKeyFrame as String: true ]
 
     VTCompressionSessionEncodeFrame(vt, imageBuffer: pixelBuffer,
-                                    presentationTimeStamp: pts, duration: .invalid,
+                                    presentationTimeStamp: pts, duration: frameDuration,
                                     frameProperties: frameProps as CFDictionary,
                                     infoFlagsOut: nil) { _, _, sampleBuffer in
         defer { sem.signal() }
@@ -721,9 +738,10 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     var failures = [String]()
     for candidate in presetEncoderCandidates() {
         do {
-            let raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+            var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                    settings: s, candidate: candidate)
             try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+            raw.candidateName = candidate.name
             return raw
         } catch {
             failures.append("\(candidate.name): \(encoderFailureDetail(error))")
@@ -733,9 +751,10 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         let api = try VCPPresetAPI.load()
         for candidate in vcpPresetCandidates() {
             do {
-                let raw = try encodeVCPAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+                var raw = try encodeVCPAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                settings: s, candidate: candidate, api: api)
                 try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+                raw.candidateName = candidate.name
                 return raw
             } catch {
                 failures.append("\(candidate.name): \(encoderFailureDetail(error))")
@@ -788,6 +807,10 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.profileIdc = out.profileIdc; res.levelIdc = out.levelIdc
     res.usedHardware = out.usedHardware
     res.averageBitrateKbps = settings.averageBitrateKbps
+    res.peakBitrateKbps = settings.dataRateLimitKbps
+    res.dataRateLimitSeconds = settings.dataRateLimitSeconds
+    res.candidateName = out.candidateName
+    res.setupDiagnostics = out.diagnostics
     res.fileName = url.lastPathComponent
     res.fileURL = url
     return res

@@ -69,8 +69,8 @@ struct ContentView: View {
     // ---- settings ----------------------------------------------------------------------------
     @State private var fpsText = "60"
     @State private var gopText = "60"
-    @State private var averageBitrateText = "800"
-    @State private var dataRateLimitKbpsText = "800"
+    @State private var averageBitrateText = "4000"
+    @State private var dataRateLimitKbpsText = "8000"
     @State private var dataRateLimitSecondsText = "1"
 
     // ---- state -------------------------------------------------------------------------------
@@ -122,13 +122,13 @@ struct ContentView: View {
                     }
                     HStack {
                         Text("AverageBitRate (kbps)")
-                        TextField("800", text: $averageBitrateText)
+                        TextField("4000", text: $averageBitrateText)
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                     }
                     HStack {
                         Text("DataRateLimits 峰值 (kbps)")
-                        TextField("800", text: $dataRateLimitKbpsText)
+                        TextField("8000", text: $dataRateLimitKbpsText)
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                     }
@@ -271,6 +271,17 @@ struct ContentView: View {
         guard let s = currentSettings() else { return }
         let dir = outDir
 
+        // Remove the previous result before encoding.  Keeping it on a failed attempt makes the
+        // unchanged file look as if the new UI values had no effect.
+        let previous = (try? FileManager.default.contentsOfDirectory(at: dir,
+                                                                     includingPropertiesForKeys: nil)) ?? []
+        for url in previous {
+            let name = url.lastPathComponent
+            if name == "sizes.csv" || url.pathExtension.lowercased() == "h264" {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
         busy = true
         results = []
         progress = 0
@@ -279,21 +290,18 @@ struct ContentView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let res = try encodeOne(image: cg, settings: s, into: dir)
-                // This app used to leave one .h264 per panel resolution.  After a successful encode,
-                // remove those old generated files so the output folder contains only this PNG's file.
-                let old = (try? FileManager.default.contentsOfDirectory(at: dir,
-                                                                         includingPropertiesForKeys: nil)) ?? []
-                for url in old {
-                    let name = url.lastPathComponent
-                    if name == "sizes.csv" || (url.pathExtension.lowercased() == "h264" && name != res.fileName) {
-                        try? FileManager.default.removeItem(at: url)
-                    }
-                }
                 DispatchQueue.main.async {
                     self.results = [res]
                     self.progress = 1
                     self.busy = false
-                    self.message = "输出 \(res.fileName)；VideoToolbox 参数集校验通过（SPS \(res.spsBytes) B / PPS \(res.ppsBytes) B）"
+                    var summary = "输出 \(res.fileName)；编码器 \(res.candidateName)；" +
+                        "AverageBitRate \(res.averageBitrateKbps) kbps / DataRateLimits " +
+                        "\(res.peakBitrateKbps) kbps / \(res.dataRateLimitSeconds) 秒；" +
+                        "SPS \(res.spsBytes) B / PPS \(res.ppsBytes) B / IDR \(res.idrBytes) B"
+                    if !res.setupDiagnostics.isEmpty {
+                        summary += "；未接受属性：" + res.setupDiagnostics.joined(separator: ", ")
+                    }
+                    self.message = summary
                 }
             } catch {
                 DispatchQueue.main.async {
