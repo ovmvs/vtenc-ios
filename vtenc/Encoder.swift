@@ -15,16 +15,18 @@
 //
 //  Profile (High), level (Auto), entropy mode (CABAC) and range (full range) are fixed because the
 //  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The encoder
-//  requests Apple's low-latency H.264 path and supplies the real streams' colour tags; no byte of
-//  the resulting SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  AverageBitRate,
-//  the DataRateLimits window, fps and GOP are supplied by the user; P frames, CABAC and full range
-//  are fixed on.
+//  first requests the legacy ftvc path CarPlay uses (EncoderUsage 38), then the low-latency and VCP
+//  fallbacks, and supplies the real streams' colour tags; no byte of the resulting SPS/PPS/IDR is
+//  rewritten.  A nonmatching encode is an error.  AverageBitRate, the DataRateLimits window, fps and
+//  GOP are supplied by the user; P frames, CABAC and full range are fixed on.
 
 import Foundation
+import CoreFoundation
 import CoreGraphics
 import CoreVideo
 import VideoToolbox
 import UIKit
+import Darwin
 
 //==================================================================================================
 //  settings and results
@@ -176,6 +178,21 @@ private struct PresetEncoderCandidate {
     let name: String
     let specification: [String: Any]
     let properties: [String: CFTypeRef]
+    var codecType: CMVideoCodecType = kCMVideoCodecType_H264
+}
+
+/// The captured streams use four references and this VUI colour triplet.  These have to be session
+/// properties: the low-latency encoder ignores the equivalent pixel-buffer attachments.
+private func presetSharedProperties() -> [String: CFTypeRef] {
+    return [
+        kVTCompressionPropertyKey_ReferenceBufferCount as String: NSNumber(value: 4),
+        kVTCompressionPropertyKey_ColorPrimaries as String:
+            kCVImageBufferColorPrimaries_ITU_R_709_2 as CFString,
+        kVTCompressionPropertyKey_TransferFunction as String:
+            kCVImageBufferTransferFunction_ITU_R_709_2 as CFString,
+        kVTCompressionPropertyKey_YCbCrMatrix as String:
+            kCVImageBufferYCbCrMatrix_ITU_R_601_4 as CFString,
+    ]
 }
 
 /// VideoToolbox encoder configurations tried in order.  The first one whose own output matches the
@@ -186,25 +203,26 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
     let base: [String: Any] = [hardware: true, requireHardware: true]
     let rtvc = "com.apple.videotoolbox.videoencoder.h264.rtvc"
+    let ftvc: CMVideoCodecType = 0x66747663
+    let shared = presetSharedProperties()
+    var usage1 = shared
+    usage1["EncoderUsage"] = NSNumber(value: 1)
+    var usage38 = shared
+    usage38["EncoderUsage"] = NSNumber(value: 38)
+    var usage42 = shared
+    usage42["EncoderUsage"] = NSNumber(value: 42)
 
-    // The real stream has four references and this VUI colour triplet.  These are set as session
-    // properties (not just as pixel-buffer attachments, which the low-latency encoder ignores).
-    let shared: [String: CFTypeRef] = [
-        kVTCompressionPropertyKey_ReferenceBufferCount as String: NSNumber(value: 4),
-        kVTCompressionPropertyKey_ColorPrimaries as String:
-            kCVImageBufferColorPrimaries_ITU_R_709_2 as CFString,
-        kVTCompressionPropertyKey_TransferFunction as String:
-            kCVImageBufferTransferFunction_ITU_R_709_2 as CFString,
-        kVTCompressionPropertyKey_YCbCrMatrix as String:
-            kCVImageBufferYCbCrMatrix_ITU_R_601_4 as CFString,
-    ]
-
+    let ftvcNative: [String: Any] = [:]
+    let ftvcHardware38 = base
+    var ftvcLowLatency38 = base
+    ftvcLowLatency38["EnableLowLatencyRateControl"] = true
+    var ftvcSoftware38 = base
+    ftvcSoftware38[hardware] = false
+    ftvcSoftware38[requireHardware] = false
     var vcpVT = base
     vcpVT[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
     vcpVT["EnableLowLatencyRateControl"] = true
     vcpVT["Usage"] = 1
-    var vcpProperties = shared
-    vcpProperties["Usage"] = NSNumber(value: 1)
     var vcpRequired = base
     vcpRequired[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
     vcpRequired["RequiredLowLatency"] = true
@@ -214,30 +232,349 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     vcpOnly["Usage"] = 1
     var publicLowLatency = base
     publicLowLatency["EnableLowLatencyRateControl"] = true
+    var publicUsage42 = publicLowLatency
+    publicUsage42["Usage"] = 42
+    var rtvcUsage42 = vcpVT
+    rtvcUsage42["Usage"] = 42
+    var rtvcNoLatencyUsage42 = vcpOnly
+    rtvcNoLatencyUsage42["Usage"] = 42
+    var requiredUsage42 = vcpRequired
+    requiredUsage42["Usage"] = 42
+    var ftvcLowLatency = publicUsage42
+    ftvcLowLatency[kVTCompressionPropertyKey_ProfileLevel as String] = profileConstant("high")
+    var ftvcStandard = base
+    ftvcStandard["Usage"] = 42
+    ftvcStandard[kVTCompressionPropertyKey_ProfileLevel as String] = profileConstant("high")
+    var ftvcUsage1 = base
+    ftvcUsage1["Usage"] = 1
+    ftvcUsage1[kVTCompressionPropertyKey_ProfileLevel as String] = profileConstant("high")
+    var aveUsage42 = publicUsage42
+    aveUsage42[kVTVideoEncoderSpecification_EncoderID as String] =
+        "com.apple.videotoolbox.videoencoder.h264.ave.avc"
+    var gvaUsage42 = publicUsage42
+    gvaUsage42[kVTVideoEncoderSpecification_EncoderID as String] =
+        "com.apple.videotoolbox.videoencoder.h264.gva"
+    var standardUsage42 = base
+    standardUsage42["Usage"] = 42
     let standardHardware = base
-    var delayed = publicLowLatency
-    delayed["Usage"] = 1
-    var delayedProperties = shared
-    delayedProperties["Usage"] = NSNumber(value: 1)
-    delayedProperties[kVTCompressionPropertyKey_MaxFrameDelayCount as String] =
-        NSNumber(value: 4)
 
     return [
-        PresetEncoderCandidate(name: "VCP rtvc + Usage (no latency key)", specification: vcpOnly,
-                               properties: vcpProperties),
-        PresetEncoderCandidate(name: "VCP rtvc + Usage", specification: vcpVT,
-                               properties: vcpProperties),
-        PresetEncoderCandidate(name: "RequiredLowLatency rtvc + Usage", specification: vcpRequired,
-                               properties: vcpProperties),
-        PresetEncoderCandidate(name: "public low-latency + Usage", specification: publicLowLatency,
-                               properties: vcpProperties),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
+                               specification: ftvcNative, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware",
+                               specification: ftvcHardware38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
+                               specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
+                               specification: ftvcSoftware38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 42 + low-latency",
+                               specification: ftvcLowLatency, properties: usage42, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 42", specification: ftvcStandard,
+                               properties: usage42, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 1", specification: ftvcUsage1,
+                               properties: usage1, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT public low-latency + EncoderUsage 42",
+                               specification: publicUsage42, properties: usage42),
+        PresetEncoderCandidate(name: "VT rtvc + EncoderUsage 42", specification: rtvcUsage42,
+                               properties: usage42),
+        PresetEncoderCandidate(name: "VT public low-latency + EncoderUsage 1",
+                               specification: publicLowLatency, properties: usage1),
+        PresetEncoderCandidate(name: "VT rtvc + EncoderUsage 1", specification: vcpVT,
+                               properties: usage1),
+        PresetEncoderCandidate(name: "VT rtvc + RequiredLowLatency + EncoderUsage 1",
+                               specification: vcpRequired, properties: usage1),
+        PresetEncoderCandidate(name: "VT rtvc + RequiredLowLatency + EncoderUsage 42",
+                               specification: requiredUsage42, properties: usage42),
+        PresetEncoderCandidate(name: "VT rtvc + Usage 42 (no latency key)",
+                               specification: rtvcNoLatencyUsage42, properties: usage42),
+        PresetEncoderCandidate(name: "VT rtvc + Usage 1 (no latency key)",
+                               specification: vcpOnly, properties: usage1),
+        PresetEncoderCandidate(name: "VT ave.avc + EncoderUsage 42 + low-latency",
+                               specification: aveUsage42, properties: usage42),
+        PresetEncoderCandidate(name: "VT gva + EncoderUsage 42 + low-latency",
+                               specification: gvaUsage42, properties: usage42),
         PresetEncoderCandidate(name: "public low-latency", specification: publicLowLatency,
                                properties: shared),
-        PresetEncoderCandidate(name: "public low-latency + frame delay 4", specification: delayed,
-                               properties: delayedProperties),
+        PresetEncoderCandidate(name: "VT standard hardware + EncoderUsage 42",
+                               specification: standardUsage42, properties: usage42),
         PresetEncoderCandidate(name: "standard real-time", specification: standardHardware,
                                properties: shared),
     ]
+}
+
+/// The H.264 encoder used by AirPlay/CarPlay registers the private `ftvc` codec type.  It is reached
+/// through Apple's VideoProcessing framework, the same current private API WebKit soft-links.  The
+/// framework is loaded only when that candidate is tried, so a missing symbol is a normal candidate
+/// failure and does not prevent the public VideoToolbox paths below from running.
+private func vcpFunction<T>(_ handle: UnsafeMutableRawPointer, _ name: String,
+                            _ type: T.Type) throws -> T {
+    guard let symbol = dlsym(handle, name) else {
+        throw EncoderError.encodeFailed("VideoProcessing is missing \(name)")
+    }
+    return unsafeBitCast(symbol, to: T.self)
+}
+
+private struct VCPPresetAPI {
+    typealias Create = @convention(c) (
+        CFAllocator?, Int32, Int32, CMVideoCodecType, CFDictionary?, CFDictionary?, CFAllocator?,
+        VTCompressionOutputCallback?, UnsafeMutableRawPointer?, UnsafeMutablePointer<Unmanaged<AnyObject>?>
+    ) -> OSStatus
+    typealias SetProperty = @convention(c) (AnyObject, CFString, CFTypeRef?) -> OSStatus
+    typealias Encode = @convention(c) (
+        AnyObject, CVImageBuffer, CMTime, CMTime, CFDictionary?, UnsafeMutableRawPointer?,
+        UnsafeMutablePointer<VTEncodeInfoFlags>?
+    ) -> OSStatus
+    typealias Complete = @convention(c) (AnyObject, CMTime) -> OSStatus
+    typealias Invalidate = @convention(c) (AnyObject) -> Void
+
+    let create: Create
+    let setProperty: SetProperty
+    let encode: Encode
+    let complete: Complete
+    let invalidate: Invalidate
+
+    private static let loaded: Result<VCPPresetAPI, Error> = Result {
+        try VCPPresetAPI()
+    }
+
+    static func load() throws -> VCPPresetAPI {
+        return try loaded.get()
+    }
+
+    private init() throws {
+        let path = "/System/Library/PrivateFrameworks/VideoProcessing.framework/VideoProcessing"
+        guard let handle = dlopen(path, RTLD_NOW | RTLD_LOCAL) else {
+            throw EncoderError.encodeFailed("VideoProcessing is unavailable")
+        }
+        create = try vcpFunction(handle, "VCPCompressionSessionCreate", Create.self)
+        setProperty = try vcpFunction(handle, "VCPCompressionSessionSetProperty", SetProperty.self)
+        encode = try vcpFunction(handle, "VCPCompressionSessionEncodeFrame", Encode.self)
+        complete = try vcpFunction(handle, "VCPCompressionSessionCompleteFrames", Complete.self)
+        invalidate = try vcpFunction(handle, "VCPCompressionSessionInvalidate", Invalidate.self)
+    }
+}
+
+private struct VCPPresetCandidate {
+    let name: String
+    let codecType: CMVideoCodecType
+    let usage: Int?
+}
+
+private func vcpPresetCandidates() -> [VCPPresetCandidate] {
+    let ftvc: CMVideoCodecType = 0x66747663
+    return [
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38",
+                           codecType: ftvc, usage: 38),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42",
+                           codecType: ftvc, usage: 42),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 1",
+                           codecType: ftvc, usage: 1),
+        VCPPresetCandidate(name: "VideoProcessing avc1 + EncoderUsage 42",
+                           codecType: kCMVideoCodecType_H264, usage: 42),
+        VCPPresetCandidate(name: "VideoProcessing avc1 + EncoderUsage 1",
+                           codecType: kCMVideoCodecType_H264, usage: 1),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + default usage",
+                           codecType: ftvc, usage: nil),
+    ]
+}
+
+private final class VCPPresetOutput {
+    static let callback: VTCompressionOutputCallback = {
+        refcon, _, status, _, sampleBuffer in
+        guard let refcon = refcon else { return }
+        let output = Unmanaged<VCPPresetOutput>.fromOpaque(refcon).takeUnretainedValue()
+        output.receive(status: status, sampleBuffer: sampleBuffer)
+    }
+
+    private let lock = NSLock()
+    private var raw: RawEncode?
+    private var failure: String?
+    let ready = DispatchSemaphore(value: 0)
+
+    private func finish(_ raw: RawEncode?, _ failure: String?) {
+        lock.lock()
+        self.raw = raw
+        self.failure = failure
+        lock.unlock()
+        ready.signal()
+    }
+
+    func result() -> (RawEncode?, String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (raw, failure)
+    }
+
+    func receive(status: OSStatus, sampleBuffer: CMSampleBuffer?) {
+        guard status == noErr else {
+            finish(nil, "VideoProcessing output status \(status)")
+            return
+        }
+        guard let sb = sampleBuffer, let fmt = CMSampleBufferGetFormatDescription(sb) else {
+            finish(nil, "VideoProcessing returned no sample buffer")
+            return
+        }
+
+        var out = RawEncode()
+        out.usedHardware = true
+        var nalLen: Int32 = 4
+        for index in 0..<2 {
+            var ptr: UnsafePointer<UInt8>?
+            var size = 0, count = 0
+            let st = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                fmt, parameterSetIndex: index, parameterSetPointerOut: &ptr,
+                parameterSetSizeOut: &size, parameterSetCountOut: &count,
+                nalUnitHeaderLengthOut: &nalLen)
+            guard st == noErr, let p = ptr, size > 0 else {
+                finish(nil, "VideoProcessing returned no parameter sets")
+                return
+            }
+            let bytes = Array(UnsafeBufferPointer(start: p, count: size))
+            if index == 0 { out.sps = bytes } else { out.pps = bytes }
+        }
+
+        guard let bb = CMSampleBufferGetDataBuffer(sb) else {
+            finish(nil, "VideoProcessing returned no data buffer")
+            return
+        }
+        var length = 0
+        var dataPtr: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: nil,
+                                          totalLengthOut: &length, dataPointerOut: &dataPtr) == noErr,
+              let dp = dataPtr else {
+            finish(nil, "VideoProcessing returned no data pointer")
+            return
+        }
+
+        var offset = 0
+        var idr = [UInt8]()
+        while offset + Int(nalLen) <= length {
+            var nalSize = 0
+            for k in 0..<Int(nalLen) {
+                nalSize = (nalSize << 8) | Int(UInt8(bitPattern: dp[offset + k]))
+            }
+            offset += Int(nalLen)
+            guard nalSize > 0, offset + nalSize <= length else { break }
+            let nalType = UInt8(bitPattern: dp[offset]) & 0x1f
+            if nalType == 1 || nalType == 5 {
+                idr += [0, 0, 0, 1]
+                for k in 0..<nalSize { idr.append(UInt8(bitPattern: dp[offset + k])) }
+            }
+            offset += nalSize
+        }
+        out.idr = idr
+        finish(out, nil)
+    }
+}
+
+private func vcpPresetSpecification(usage: Int?) -> [String: Any] {
+    let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
+    let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
+    var specification: [String: Any] = [
+        hardware: true,
+        requireHardware: true,
+        kVTCompressionPropertyKey_RealTime as String: true,
+        kVTCompressionPropertyKey_ProfileLevel as String: profileConstant("high"),
+    ]
+    if let usage = usage {
+        // The create-time key is the encoder-specification spelling.  The session-property spelling
+        // below is "EncoderUsage"; both are needed by the streaming path on current iOS.
+        specification["Usage"] = NSNumber(value: usage)
+    }
+    return specification
+}
+
+private func vcpPresetProperties(settings s: EncodeSettings,
+                                 usage: Int?) -> [String: CFTypeRef] {
+    let entropy: CFString = s.cabac ? kVTH264EntropyMode_CABAC : kVTH264EntropyMode_CAVLC
+    var properties = presetSharedProperties()
+    properties[kVTCompressionPropertyKey_ProfileLevel as String] =
+        (levelConstant(profile: s.profile, level: s.level) ?? profileConstant(s.profile))
+    properties[kVTCompressionPropertyKey_AllowFrameReordering as String] =
+        NSNumber(value: s.reorder)
+    properties[kVTCompressionPropertyKey_AllowTemporalCompression as String] =
+        NSNumber(value: s.temporal)
+    properties[kVTCompressionPropertyKey_MaxKeyFrameInterval as String] =
+        NSNumber(value: s.gop)
+    properties[kVTCompressionPropertyKey_RealTime as String] = NSNumber(value: true)
+    properties[kVTCompressionPropertyKey_ExpectedFrameRate as String] =
+        NSNumber(value: s.fps)
+    properties[kVTCompressionPropertyKey_H264EntropyMode as String] = entropy
+    properties[kVTCompressionPropertyKey_AverageBitRate as String] =
+        NSNumber(value: s.averageBitrateKbps * 1000)
+    properties[kVTCompressionPropertyKey_DataRateLimits as String] =
+        [NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
+         NSNumber(value: s.dataRateLimitSeconds)] as CFArray
+    if let usage = usage {
+        properties["EncoderUsage"] = NSNumber(value: usage)
+    }
+    return properties
+}
+
+private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
+                              settings s: EncodeSettings, candidate: VCPPresetCandidate,
+                              api: VCPPresetAPI) throws -> RawEncode {
+    let output = VCPPresetOutput()
+    let refcon = Unmanaged.passRetained(output)
+    let attributes: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferYCbCrMatrixKey as String: kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+    ]
+    var created: Unmanaged<AnyObject>?
+    let createStatus = api.create(
+        kCFAllocatorDefault, Int32(width), Int32(height), candidate.codecType,
+        vcpPresetSpecification(usage: candidate.usage) as CFDictionary,
+        attributes as CFDictionary, nil, VCPPresetOutput.callback, refcon.toOpaque(), &created)
+    guard createStatus == noErr else {
+        refcon.release()
+        throw EncoderError.encodeFailed("VideoProcessing session create failed (\(createStatus))")
+    }
+    guard let session = created?.takeRetainedValue() else {
+        refcon.release()
+        throw EncoderError.encodeFailed("VideoProcessing returned no compression session")
+    }
+    defer {
+        api.invalidate(session)
+        refcon.release()
+    }
+
+    var diagnostics = [String]()
+    var properties = vcpPresetProperties(settings: s, usage: candidate.usage)
+    // Let VideoProcessing choose its streaming encoder mode before applying rate/shape properties.
+    if let usage = properties.removeValue(forKey: "EncoderUsage") {
+        let status = api.setProperty(session, "EncoderUsage" as CFString, usage)
+        if status != noErr { diagnostics.append("EncoderUsage=\(status)") }
+    }
+    for (key, value) in properties {
+        let status = api.setProperty(session, key as CFString, value)
+        if status != noErr { diagnostics.append("\(key)=\(status)") }
+    }
+
+    let pts = CMTime(value: 0, timescale: CMTimeScale(s.fps))
+    let frameProperties: [String: Any] = [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true]
+    let encodeStatus = api.encode(session, pixelBuffer, pts, .invalid,
+                                  frameProperties as CFDictionary, nil, nil)
+    guard encodeStatus == noErr else {
+        throw EncoderError.encodeFailed(
+            "VideoProcessing encode failed (\(encodeStatus)); setup=\(diagnostics.joined(separator: ","))")
+    }
+    let completeStatus = api.complete(session, .invalid)
+    if completeStatus != noErr { diagnostics.append("CompleteFrames=\(completeStatus)") }
+    _ = output.ready.wait(timeout: .now() + 15)
+    let (encoded, failure) = output.result()
+    guard let encodedOutput = encoded else {
+        let reason = failure ?? "VideoProcessing produced no output"
+        throw EncoderError.encodeFailed(
+            "\(reason); setup=\(diagnostics.joined(separator: ","))")
+    }
+    var raw = encodedOutput
+    raw.diagnostics = diagnostics
+    return raw
 }
 
 private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
@@ -253,7 +590,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     ]
     let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
                                             width: Int32(width), height: Int32(height),
-                                            codecType: kCMVideoCodecType_H264,
+                                            codecType: candidate.codecType,
                                             encoderSpecification: candidate.specification as CFDictionary,
                                             imageBufferAttributes: sourceAttributes as CFDictionary,
                                             compressedDataAllocator: nil,
@@ -263,6 +600,13 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     guard status == noErr, let vt = session else { throw EncoderError.noSession }
     defer { VTCompressionSessionInvalidate(vt) }
 
+    var propertyDiagnostics = [String]()
+    // CarPlay sets EncoderUsage immediately after creating its ftvc session, before the shape and
+    // rate properties.  Keep that order: the legacy path is selected by this property.
+    if let usage = candidate.properties["EncoderUsage"] {
+        let usageStatus = VTSessionSetProperty(vt, key: "EncoderUsage" as CFString, value: usage)
+        if usageStatus != noErr { propertyDiagnostics.append("EncoderUsage=\(usageStatus)") }
+    }
     var props: [String: Any] = [
         kVTCompressionPropertyKey_ProfileLevel as String:
             (levelConstant(profile: s.profile, level: s.level) ?? profileConstant(s.profile)),
@@ -279,8 +623,8 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
           NSNumber(value: s.dataRateLimitSeconds) ] as CFArray
     VTSessionSetProperties(vt, propertyDictionary: props as CFDictionary)
-    var propertyDiagnostics = [String]()
     for (key, value) in candidate.properties {
+        if key == "EncoderUsage" { continue }
         let propertyStatus = VTSessionSetProperty(vt, key: key as CFString, value: value)
         if propertyStatus != noErr {
             propertyDiagnostics.append("\(key)=\(propertyStatus)")
@@ -384,6 +728,21 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         } catch {
             failures.append("\(candidate.name): \(encoderFailureDetail(error))")
         }
+    }
+    do {
+        let api = try VCPPresetAPI.load()
+        for candidate in vcpPresetCandidates() {
+            do {
+                let raw = try encodeVCPAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+                                               settings: s, candidate: candidate, api: api)
+                try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+                return raw
+            } catch {
+                failures.append("\(candidate.name): \(encoderFailureDetail(error))")
+            }
+        }
+    } catch {
+        failures.append("VideoProcessing API: \(encoderFailureDetail(error))")
     }
     throw EncoderError.encodeFailed(
         "no VideoToolbox encoder configuration produced the real-stream SPS/PPS:\n"

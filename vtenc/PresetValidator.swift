@@ -1,10 +1,11 @@
 //  PresetValidator.swift — verify that VideoToolbox itself produced the real-stream parameter sets.
 //
-//  Nothing in this file rewrites SPS, PPS or slice bytes.  The encoder is configured for Apple's
-//  low-latency H.264 path and for the real streams' BT.709 / BT.601 / full-range colour signalling.
-//  Low-latency mode is what makes VideoToolbox emit 12-bit frame_num and its matching POC/reference
-//  layout.  We then parse its actual output and reject any encode that does not already match the
-//  captured streams.  This is deliberately a one-way check: the preset is never patched.
+//  Nothing in this file rewrites SPS, PPS or slice bytes.  The encoder first requests CarPlay's
+//  legacy ftvc path (EncoderUsage 38), then Apple's low-latency and VCP alternatives, and supplies
+//  the real streams' BT.709 / BT.601 / full-range colour signalling.  The selected encoder path is
+//  what makes VideoToolbox emit the target frame_num / POC widths and bitstream restriction.  We
+//  then parse its actual output and reject any encode that does not already match the captured
+//  streams.  This is deliberately a one-way check: the preset is never patched.
 
 import Foundation
 
