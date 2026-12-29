@@ -17,8 +17,8 @@
 //  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The encoder
 //  first requests the legacy ftvc path CarPlay uses (EncoderUsage 38), then the low-latency and VCP
 //  fallbacks, and supplies the real streams' colour tags; no byte of the resulting SPS/PPS/IDR is
-//  rewritten.  A nonmatching encode is an error.  AverageBitRate, the DataRateLimits window, fps and
-//  GOP are supplied by the user; P frames, CABAC and full range are fixed on.
+//  rewritten.  A nonmatching encode is an error.  Quality, AverageBitRate, the DataRateLimits
+//  window, fps and GOP are supplied by the user; P frames, CABAC and full range are fixed on.
 
 import Foundation
 import CoreFoundation
@@ -37,8 +37,9 @@ struct EncodeSettings {
     var gop          = 60          // like a mirroring session; 1 = all-intra
     var profile      = "high"      // fixed: the real parameter sets require High
     var level        = "auto"      // fixed: the real parameter sets require auto level
-    // 720p60 UI text: 800 kbps visibly softened the card's rounded corners.  4 Mbps average and
-    // 8 Mbps peak are within the captured stream's Level 3.2 budget and give the IDR enough headroom.
+    // The ftvc single-frame path ignores AverageBitRate/DataRateLimits: 800 and 200 kbps produced
+    // the same 21,450 B IDR.  Quality is the effective quantiser control for this still path.
+    var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
     var dataRateLimitSeconds = 1.0 // second DataRateLimits value
@@ -59,6 +60,7 @@ struct EncodeResult {
     var levelIdc: UInt8 = 0
     var usedHardware = false
     var averageBitrateKbps = 0
+    var quality = 0.0
     var peakBitrateKbps = 0
     var dataRateLimitSeconds = 0.0
     var candidateName = ""
@@ -265,14 +267,11 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     standardUsage42["Usage"] = 42
     let standardHardware = base
 
-    // Hardware is requested first on purpose.  With the default-selection candidate the session
-    // reported SW, and changing AverageBitRate from 800 to 200 kbps left the IDR at the same
-    // 21,450-byte payload.  The hardware ftvc encoder is the path that has active rate control.
     return [
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
+                               specification: ftvcNative, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware",
                                specification: ftvcHardware38, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (default selection)",
-                               specification: ftvcNative, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
                                specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
@@ -512,6 +511,7 @@ private func vcpPresetProperties(settings s: EncodeSettings,
     properties[kVTCompressionPropertyKey_H264EntropyMode as String] = entropy
     properties[kVTCompressionPropertyKey_AverageBitRate as String] =
         NSNumber(value: s.averageBitrateKbps * 1000)
+    properties[kVTCompressionPropertyKey_Quality as String] = NSNumber(value: s.quality)
     properties[kVTCompressionPropertyKey_DataRateLimits as String] =
         [NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
          NSNumber(value: s.dataRateLimitSeconds)] as CFArray
@@ -630,6 +630,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         kVTCompressionPropertyKey_H264EntropyMode as String: entropy,
         kVTCompressionPropertyKey_AverageBitRate as String:
             NSNumber(value: s.averageBitrateKbps * 1000),
+        kVTCompressionPropertyKey_Quality as String: NSNumber(value: s.quality),
     ]
     props[kVTCompressionPropertyKey_DataRateLimits as String] =
         [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
@@ -810,6 +811,7 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.profileIdc = out.profileIdc; res.levelIdc = out.levelIdc
     res.usedHardware = out.usedHardware
     res.averageBitrateKbps = settings.averageBitrateKbps
+    res.quality = settings.quality
     res.peakBitrateKbps = settings.dataRateLimitKbps
     res.dataRateLimitSeconds = settings.dataRateLimitSeconds
     res.candidateName = out.candidateName

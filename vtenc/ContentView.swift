@@ -69,6 +69,7 @@ struct ContentView: View {
     // ---- settings ----------------------------------------------------------------------------
     @State private var fpsText = "60"
     @State private var gopText = "60"
+    @State private var qualityText = "0.75"
     @State private var averageBitrateText = "4000"
     @State private var dataRateLimitKbpsText = "8000"
     @State private var dataRateLimitSecondsText = "1"
@@ -121,6 +122,12 @@ struct ContentView: View {
                             .multilineTextAlignment(.trailing)
                     }
                     HStack {
+                        Text("Quality (0–1)")
+                        TextField("0.75", text: $qualityText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
                         Text("AverageBitRate (kbps)")
                         TextField("4000", text: $averageBitrateText)
                             .keyboardType(.numbersAndPunctuation)
@@ -138,7 +145,7 @@ struct ContentView: View {
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                     }
-                    Text("ABR/VBR：AverageBitRate 是目标平均码率；DataRateLimits = [峰值码率换算的字节数, 窗口秒数]。")
+                    Text("当前 ftfc 单帧路径的实际画质由 Quality 控制；AverageBitRate/DataRateLimits 不会改变这条路径的单帧 IDR。")
                         .font(.caption).foregroundColor(.secondary)
                     HStack { Text("Profile"); Spacer(); Text("High（固定）").foregroundColor(.secondary) }
                     HStack { Text("Level"); Spacer(); Text("Auto（固定）").foregroundColor(.secondary) }
@@ -231,6 +238,10 @@ struct ContentView: View {
         guard let gop = Int(gopText.trimmingCharacters(in: .whitespacesAndNewlines)), gop > 0 else {
             message = "GOP 必须是正整数"; return nil
         }
+        guard let quality = Double(qualityText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              quality.isFinite, quality >= 0.0, quality <= 1.0 else {
+            message = "Quality 必须是 0 到 1 之间的数值"; return nil
+        }
         guard let averageBitrate = Int(averageBitrateText.trimmingCharacters(in: .whitespacesAndNewlines)),
               averageBitrate > 0 else {
             message = "AverageBitRate 必须是正整数（kbps）"; return nil
@@ -253,6 +264,7 @@ struct ContentView: View {
         var s = EncodeSettings()
         s.fps = fps
         s.gop = gop
+        s.quality = quality
         s.averageBitrateKbps = averageBitrate
         s.dataRateLimitKbps = dataRateKbps
         s.dataRateLimitSeconds = dataRateSeconds
@@ -295,6 +307,7 @@ struct ContentView: View {
                     self.progress = 1
                     self.busy = false
                     var summary = "输出 \(res.fileName)；编码器 \(res.candidateName)；" +
+                        "Quality \(res.quality)；" +
                         "AverageBitRate \(res.averageBitrateKbps) kbps / DataRateLimits " +
                         "\(res.peakBitrateKbps) kbps / \(res.dataRateLimitSeconds) 秒；" +
                         "SPS \(res.spsBytes) B / PPS \(res.ppsBytes) B / IDR \(res.idrBytes) B"
