@@ -1,7 +1,7 @@
 //  ContentView.swift — the on-iPhone UI for the preset encoder, written for iOS 13.
 //
-//  One screen: pick the design (bundled or imported), set the knobs, hit "Encode all", watch the
-//  per-resolution sizes come in, then share the files off the phone (AirDrop / Files).
+//  One screen: pick the design (bundled or imported), set the knobs, hit "Encode current PNG",
+//  then share the single output off the phone (AirDrop / Files).
 //
 //  iOS 13 CONSTRAINTS THIS FILE RESPECTS (each one would otherwise force iOS 14/15/16):
 //    NavigationStack        -> NavigationView + StackNavigationViewStyle
@@ -14,8 +14,8 @@
 //    .monospaced()          -> Font.system(_:design: .monospaced)
 //    Swift concurrency      -> GCD, so no back-deployment questions at all
 //
-//  Output: one Annex-B file per panel resolution plus `sizes.csv`, in Documents/vtenc-out.
-//  On the PC: python _gen_screen_h264.py 1280x720 1280x720.h264
+//  Output: one Annex-B file at the imported PNG's pixel dimensions, in Documents/vtenc-out.
+//  On the PC: python _verify_h264_preset.py 1280x720.h264
 
 import SwiftUI
 import UIKit
@@ -78,15 +78,11 @@ struct DocumentPicker: UIViewControllerRepresentable {
 
 struct ContentView: View {
     // ---- settings ----------------------------------------------------------------------------
-    @State private var maxBytes = 1024
-    @State private var fps = 60
-    @State private var gop = 60
-    @State private var profile = "high"
-    @State private var level = "auto"
-    @State private var bitrateKbps = 0
-    @State private var fullRange = true
-    @State private var cabac = true
-    @State private var temporal = true
+    @State private var fpsText = "60"
+    @State private var gopText = "60"
+    @State private var averageBitrateText = "800"
+    @State private var dataRateLimitKbpsText = "800"
+    @State private var dataRateLimitSecondsText = "1"
 
     // ---- state -------------------------------------------------------------------------------
     @State private var design: UIImage?
@@ -98,8 +94,6 @@ struct ContentView: View {
     @State private var results: [EncodeResult] = []
     @State private var message = ""
 
-    private let resolutions = loadResolutions()
-
     private var outDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("vtenc-out", isDirectory: true)
@@ -107,22 +101,10 @@ struct ContentView: View {
         return dir
     }
 
-    private var settings: EncodeSettings {
-        var s = EncodeSettings()
-        s.maxBytes = max(64, maxBytes)
-        s.fps = max(1, fps)
-        s.gop = max(1, gop)
-        s.profile = profile
-        s.level = level
-        s.bitrateKbps = max(0, bitrateKbps)
-        s.fullRange = fullRange
-        s.cabac = cabac
-        s.temporal = temporal
-        return s
+    private var pixelSizeText: String {
+        guard let cg = design?.cgImage else { return "未加载" }
+        return "\(cg.width)x\(cg.height)"
     }
-
-    private var totalBytes: Int { results.reduce(0) { $0 + $1.bytes } }
-    private var overCount: Int { results.filter { $0.bytes > maxBytes }.count }
 
     var body: some View {
         NavigationView {
@@ -131,45 +113,60 @@ struct ContentView: View {
                     HStack {
                         Text(designName)
                         Spacer()
-                        if let d = design {
-                            Text("\(Int(d.size.width))x\(Int(d.size.height))")
-                                .foregroundColor(.secondary)
-                        } else {
-                            Text("未加载").foregroundColor(.secondary)
-                        }
+                        Text(pixelSizeText).foregroundColor(.secondary)
                     }
                     Button("导入 PNG…") { showPicker = true }
                 }
 
                 Section(header: Text("编码参数")) {
-                    Stepper("单帧预算 \(maxBytes) B", value: $maxBytes, in: 256...8192, step: 128)
-                    Stepper("fps \(fps)", value: $fps, in: 1...60, step: 1)
-                    Stepper("GOP \(gop)（1 = 全 I）", value: $gop, in: 1...300, step: 1)
-                    Stepper(bitrateKbps == 0 ? "起始码率 自动" : "起始码率 \(bitrateKbps) kbps",
-                            value: $bitrateKbps, in: 0...8000, step: 100)
-                    Picker("Profile", selection: $profile) {
-                        Text("High").tag("high"); Text("Main").tag("main"); Text("Baseline").tag("baseline")
+                    HStack {
+                        Text("fps")
+                        TextField("60", text: $fpsText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
                     }
-                    Picker("Level", selection: $level) {
-                        Text("auto").tag("auto"); Text("3.1").tag("3.1"); Text("3.2").tag("3.2")
-                        Text("4.0").tag("4.0"); Text("4.1").tag("4.1"); Text("5.1").tag("5.1")
+                    HStack {
+                        Text("GOP")
+                        TextField("60", text: $gopText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
                     }
-                    Toggle("Full range (4:2:0)", isOn: $fullRange)
-                    Toggle("CABAC", isOn: $cabac)
-                    Toggle("允许 P 帧（GOP>1）", isOn: $temporal)
+                    HStack {
+                        Text("AverageBitRate (kbps)")
+                        TextField("800", text: $averageBitrateText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text("DataRateLimits 峰值 (kbps)")
+                        TextField("800", text: $dataRateLimitKbpsText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text("DataRateLimits 窗口 (秒)")
+                        TextField("1", text: $dataRateLimitSecondsText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Text("ABR/VBR：AverageBitRate 是目标平均码率；DataRateLimits = [峰值码率换算的字节数, 窗口秒数]。")
+                        .font(.caption).foregroundColor(.secondary)
+                    HStack { Text("Profile"); Spacer(); Text("High（固定）").foregroundColor(.secondary) }
+                    HStack { Text("Level"); Spacer(); Text("Auto（固定）").foregroundColor(.secondary) }
+                    HStack { Text("Full range (4:2:0)"); Spacer(); Text("开（固定）").foregroundColor(.secondary) }
+                    HStack { Text("CABAC"); Spacer(); Text("开（固定）").foregroundColor(.secondary) }
+                    HStack { Text("P 帧"); Spacer(); Text("使能（固定）").foregroundColor(.secondary) }
                 }
 
                 Section(header: Text("编码")) {
-                    Button(busy ? "编码中…" : "编码全部 \(resolutions.count) 个分辨率") { runAll() }
-                        .disabled(busy || design == nil)
+                    Button(busy ? "编码中…" : "编码当前 PNG") { runCurrent() }
+                        .disabled(busy || design?.cgImage == nil)
                     if busy {
                         ProgressBar(value: progress)
-                        Text("\(Int(progress * Double(resolutions.count))) / \(resolutions.count)")
+                        Text(progress > 0 ? "1 / 1" : "0 / 1")
                             .font(.caption).foregroundColor(.secondary)
                     }
                     if !results.isEmpty {
-                        Text("合计 \(totalBytes) B（\(totalBytes / 1024) KB），超预算 \(overCount) 张")
-                            .font(.footnote)
                         Button("分享输出文件") { showShare = true }
                     }
                     if !message.isEmpty {
@@ -185,7 +182,6 @@ struct ContentView: View {
                             Spacer()
                             Text("\(r.bytes) B")
                                 .font(.system(.body, design: .monospaced))
-                                .foregroundColor(r.bytes <= maxBytes ? .primary : .red)
                             Text("L\(r.levelIdc)").font(.caption).foregroundColor(.secondary)
                             Text(r.usedHardware ? "HW" : "SW").font(.caption).foregroundColor(.secondary)
                         }
@@ -218,7 +214,8 @@ struct ContentView: View {
         try? data.write(to: dest)
         design = img
         designName = "splash.png（已导入）"
-        message = "已导入 \(Int(img.size.width))x\(Int(img.size.height))"
+        results = []
+        message = "已导入 \(img.cgImage?.width ?? 0)x\(img.cgImage?.height ?? 0) 像素"
     }
 
     private func loadDesign() {
@@ -233,13 +230,57 @@ struct ContentView: View {
         message = "把设计图作为 splash.png 加进 App bundle，或点“导入 PNG…”"
     }
 
-    // MARK: - batch (GCD: iOS 13, no concurrency back-deployment questions)
+    // MARK: - current PNG (GCD: iOS 13, no concurrency back-deployment questions)
 
-    private func runAll() {
+    private func currentSettings() -> EncodeSettings? {
+        guard let fps = Int(fpsText.trimmingCharacters(in: .whitespacesAndNewlines)), fps > 0 else {
+            message = "fps 必须是正整数"; return nil
+        }
+        guard fps <= Int(Int32.max) else {
+            message = "fps 超出编码时间刻度可表示范围"; return nil
+        }
+        guard let gop = Int(gopText.trimmingCharacters(in: .whitespacesAndNewlines)), gop > 0 else {
+            message = "GOP 必须是正整数"; return nil
+        }
+        guard let averageBitrate = Int(averageBitrateText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              averageBitrate > 0 else {
+            message = "AverageBitRate 必须是正整数（kbps）"; return nil
+        }
+        guard averageBitrate <= Int.max / 1000 else {
+            message = "AverageBitRate 数值过大，无法换算为 bps"; return nil
+        }
+        guard let dataRateKbps = Int(dataRateLimitKbpsText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              dataRateKbps > 0 else {
+            message = "DataRateLimits 峰值必须是正整数（kbps）"; return nil
+        }
+        guard dataRateKbps <= Int.max / 1000 else {
+            message = "DataRateLimits 峰值数值过大，无法换算为字节数"; return nil
+        }
+        guard let dataRateSeconds = Double(dataRateLimitSecondsText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              dataRateSeconds.isFinite, dataRateSeconds > 0 else {
+            message = "DataRateLimits 窗口必须是正的有限数值（秒）"; return nil
+        }
+
+        var s = EncodeSettings()
+        s.fps = fps
+        s.gop = gop
+        s.averageBitrateKbps = averageBitrate
+        s.dataRateLimitKbps = dataRateKbps
+        s.dataRateLimitSeconds = dataRateSeconds
+        // Fixed because the stream's SPS/PPS must come straight from VideoToolbox.
+        s.profile = "high"
+        s.level = "auto"
+        s.fullRange = true
+        s.cabac = true
+        s.temporal = true
+        s.reorder = false
+        return s
+    }
+
+    private func runCurrent() {
         guard let img = design, let cg = img.cgImage else { message = "没有可用的设计图"; return }
-        let s = settings
+        guard let s = currentSettings() else { return }
         let dir = outDir
-        let list = resolutions
 
         busy = true
         results = []
@@ -247,31 +288,29 @@ struct ContentView: View {
         message = ""
 
         DispatchQueue.global(qos: .userInitiated).async {
-            var out: [EncodeResult] = []
-            var csv = ["width,height,bytes,status"]
-
-            for (i, r) in list.enumerated() {
-                do {
-                    let res = try encodeOne(image: cg, width: r.width, height: r.height,
-                                            settings: s, into: dir)
-                    out.append(res)
-                    csv.append("\(r.width),\(r.height),\(res.bytes),\(res.bytes <= s.maxBytes ? "ok" : "over")")
-                } catch {
-                    csv.append("\(r.width),\(r.height),0,failed")
+            do {
+                let res = try encodeOne(image: cg, settings: s, into: dir)
+                // This app used to leave one .h264 per panel resolution.  After a successful encode,
+                // remove those old generated files so the output folder contains only this PNG's file.
+                let old = (try? FileManager.default.contentsOfDirectory(at: dir,
+                                                                         includingPropertiesForKeys: nil)) ?? []
+                for url in old {
+                    let name = url.lastPathComponent
+                    if name == "sizes.csv" || (url.pathExtension.lowercased() == "h264" && name != res.fileName) {
+                        try? FileManager.default.removeItem(at: url)
+                    }
                 }
-                let snapshot = out
-                let p = Double(i + 1) / Double(list.count)
                 DispatchQueue.main.async {
-                    self.results = snapshot
-                    self.progress = p
+                    self.results = [res]
+                    self.progress = 1
+                    self.busy = false
+                    self.message = "输出 \(res.fileName)；VideoToolbox 参数集校验通过（SPS \(res.spsBytes) B / PPS \(res.ppsBytes) B）"
                 }
-            }
-
-            try? csv.joined(separator: "\n").write(to: dir.appendingPathComponent("sizes.csv"),
-                                                   atomically: true, encoding: .utf8)
-            DispatchQueue.main.async {
-                self.busy = false
-                self.message = "输出在 文件/vtenc/vtenc-out/（\(list.count) 个文件 + sizes.csv）"
+            } catch {
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.message = "编码失败：\(error.localizedDescription)"
+                }
             }
         }
     }

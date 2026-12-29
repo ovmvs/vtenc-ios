@@ -6,10 +6,11 @@
 # Repository layout (put this file at .github/workflows/ios-ipa.yml):
 #
 #     vtenc/Encoder.swift
+#     vtenc/PresetValidator.swift
 #     vtenc/ContentView.swift
 #     vtenc/AppDelegate.swift
 #     vtenc/LaunchScreen.storyboard
-#     vtenc/resolutions.csv
+#     vtenc/resolutions.csv        (kept as reference, not read by the app)
 #     vtenc/splash.png             (the design - optional, the app can import one instead)
 #     project.yml
 #     build-ipa.sh

@@ -6,10 +6,11 @@
 #
 # Layout this expects (repository root):
 #     vtenc/Encoder.swift
+#     vtenc/PresetValidator.swift
 #     vtenc/ContentView.swift
 #     vtenc/AppDelegate.swift
 #     vtenc/LaunchScreen.storyboard
-#     vtenc/resolutions.csv
+#     vtenc/resolutions.csv     <- kept as reference, no longer read by the app
 #     vtenc/splash.png          <- the design, add your own
 #     project.yml               <- this file
 #
@@ -68,7 +69,7 @@ targets:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default Configuration
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
-        # Make the Documents folder visible in the Files app: that is how the 56 .h264 files leave
+        # Make the Documents folder visible in the Files app: that is how the single .h264 leaves
         # the phone (AirDrop / Files / iCloud Drive).
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

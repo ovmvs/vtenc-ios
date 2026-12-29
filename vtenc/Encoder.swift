@@ -7,13 +7,18 @@
 //  pp/doc/carplay/stream/*.h264 carry (parsed: profile 100, level 3.1/3.2, full range, CABAC, refs 4,
 //  no VUI timing).
 //
-//  Output: one Annex-B file per resolution (start codes + SPS + PPS + IDR), which the asset pipeline
-//  on the PC turns into a C header:
+//  Output: one Annex-B file at the imported PNG's pixel dimensions (start codes + SPS + PPS + IDR),
+//  which the asset pipeline on the PC turns into a C header:
 //
-//      python _gen_screen_h264.py 1280x720 1280x720.h264
+//      python _verify_h264_preset.py 1280x720.h264
+//      python _gen_screen_h264.py 1280x720 1280x720.h264 0
 //
-//  Everything is adjustable from the UI: byte budget, bitrate, fps, GOP, profile, level, entropy
-//  mode, range and whether P frames may exist at all.
+//  Profile (High), level (Auto), entropy mode (CABAC) and range (full range) are fixed because the
+//  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The encoder
+//  requests Apple's low-latency H.264 path and supplies the real streams' colour tags; no byte of
+//  the resulting SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  AverageBitRate,
+//  the DataRateLimits window, fps and GOP are supplied by the user; P frames, CABAC and full range
+//  are fixed on.
 
 import Foundation
 import CoreGraphics
@@ -27,12 +32,13 @@ import UIKit
 //==================================================================================================
 
 struct EncodeSettings {
-    var maxBytes     = 1024        // the per-picture budget the search aims at
     var fps          = 60
     var gop          = 60          // like a mirroring session; 1 = all-intra
-    var profile      = "high"      // high | main | baseline
-    var level        = "auto"      // auto | 3.0 … 5.2
-    var bitrateKbps  = 0           // 0 = derive from maxBytes
+    var profile      = "high"      // fixed: the real parameter sets require High
+    var level        = "auto"      // fixed: the real parameter sets require auto level
+    var averageBitrateKbps = 800   // kVTCompressionPropertyKey_AverageBitRate, in kbps
+    var dataRateLimitKbps = 800    // first DataRateLimits value before bytes/s conversion
+    var dataRateLimitSeconds = 1.0 // second DataRateLimits value
     var temporal     = true        // P frames allowed (GOP > 1)
     var reorder      = false       // B frames: never for mirroring
     var cabac        = true
@@ -49,11 +55,9 @@ struct EncodeResult {
     var profileIdc: UInt8 = 0
     var levelIdc: UInt8 = 0
     var usedHardware = false
-    var bitrateKbps = 0
+    var averageBitrateKbps = 0
     var fileName = ""
     var fileURL: URL?
-    var withinBudget: Bool { bytes <= budget }
-    var budget = 1024
 }
 
 enum EncoderError: LocalizedError {
@@ -102,7 +106,7 @@ func makePixelBuffer(_ image: CGImage, width: Int, height: Int, fullRange: Bool)
                         : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     var yuv: CVPixelBuffer?
     guard CVPixelBufferCreate(nil, width, height, fmt, attrs as CFDictionary, &yuv) == kCVReturnSuccess,
-          let dst = yuv else { throw EncoderError.pixelBuffer }
+    let dst = yuv else { throw EncoderError.pixelBuffer }
 
     if #available(iOS 16.0, *) {
         var transfer: VTPixelTransferSession?
@@ -117,6 +121,14 @@ func makePixelBuffer(_ image: CGImage, width: Int, height: Int, fullRange: Bool)
         let ci = CIImage(cvPixelBuffer: src)
         CIContext(options: nil).render(ci, to: dst)
     }
+    // These are the real streams' VUI values: BT.709 primaries/transfer, BT.601 matrix, full range.
+    // VideoToolbox derives video_signal_type/colour_description in its SPS from these attachments.
+    CVBufferSetAttachment(dst, kCVImageBufferColorPrimariesKey,
+                          kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+    CVBufferSetAttachment(dst, kCVImageBufferTransferFunctionKey,
+                          kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+    CVBufferSetAttachment(dst, kCVImageBufferYCbCrMatrixKey,
+                          kCVImageBufferYCbCrMatrix_ITU_R_601_4, .shouldPropagate)
     return dst
 }
 
@@ -156,26 +168,60 @@ func levelConstant(profile: String, level: String) -> CFString? {
 struct RawEncode {
     var sps = [UInt8]()
     var pps = [UInt8]()
+    // Sample-buffer slice NALs in Annex-B form, each with its own start code. VideoToolbox can put a
+    // user-data SEI before the IDR; the preset format is SPS + PPS + IDR, so non-VCL NALs are dropped.
     var idr = [UInt8]()
     var usedHardware = false
-    var total: Int { sps.count + pps.count + idr.count }
+    var total: Int {
+        let parameterSetBytes = (sps.isEmpty ? 0 : 4 + sps.count) + (pps.isEmpty ? 0 : 4 + pps.count)
+        return parameterSetBytes + idr.count
+    }
     var profileIdc: UInt8 { sps.count > 1 ? sps[1] : 0 }
     var levelIdc: UInt8 { sps.count > 3 ? sps[3] : 0 }
 }
 
-func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
-                bitrateKbps: Int, settings s: EncodeSettings) throws -> RawEncode {
+/// VideoToolbox encoder configurations tried in order.  The first one whose own output matches the
+/// real streams wins.  The private keys are the VCP/low-latency path used by Apple's streaming
+/// frameworks; an unsupported key simply makes that candidate fail and the next one is tried.
+private func presetEncoderSpecifications() -> [[String: Any]] {
+    let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
+    let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
+    let base: [String: Any] = [hardware: true, requireHardware: true]
+
+    var publicLowLatency = base
+    publicLowLatency["EnableLowLatencyRateControl"] = true
+    var vcpLowLatency = base
+    vcpLowLatency["RequiredLowLatency"] = true
+    vcpLowLatency["Usage"] = 1
+    var combined = publicLowLatency
+    combined["RequiredLowLatency"] = true
+    combined["Usage"] = 1
+    let standardHardware = base
+    return [publicLowLatency, vcpLowLatency, combined, standardHardware]
+}
+
+private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
+                           settings s: EncodeSettings,
+                           encoderSpecification: [String: Any]) throws -> RawEncode {
     var session: VTCompressionSession?
+    let sourceAttributes: [String: Any] = [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferYCbCrMatrixKey as String: kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+    ]
     let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault,
                                             width: Int32(width), height: Int32(height),
                                             codecType: kCMVideoCodecType_H264,
-                                            encoderSpecification: nil,
-                                            imageBufferAttributes: nil,
+                                            encoderSpecification: encoderSpecification as CFDictionary,
+                                            imageBufferAttributes: sourceAttributes as CFDictionary,
                                             compressedDataAllocator: nil,
                                             outputCallback: nil,
                                             refcon: nil,
                                             compressionSessionOut: &session)
     guard status == noErr, let vt = session else { throw EncoderError.noSession }
+    defer { VTCompressionSessionInvalidate(vt) }
 
     var props: [String: Any] = [
         kVTCompressionPropertyKey_ProfileLevel as String:
@@ -183,14 +229,15 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         kVTCompressionPropertyKey_AllowFrameReordering as String: s.reorder,
         kVTCompressionPropertyKey_AllowTemporalCompression as String: s.temporal,
         kVTCompressionPropertyKey_MaxKeyFrameInterval as String: s.gop,
-        kVTCompressionPropertyKey_RealTime as String: false,
+        kVTCompressionPropertyKey_RealTime as String: true,
         kVTCompressionPropertyKey_ExpectedFrameRate as String: s.fps,
         kVTCompressionPropertyKey_H264EntropyMode as String:
             s.cabac ? kVTH264EntropyMode_CABAC : kVTH264EntropyMode_CAVLC,
-        kVTCompressionPropertyKey_AverageBitRate as String: bitrateKbps * 1000,
+        kVTCompressionPropertyKey_AverageBitRate as String: s.averageBitrateKbps * 1000,
     ]
     props[kVTCompressionPropertyKey_DataRateLimits as String] =
-        [ NSNumber(value: (bitrateKbps * 1000) / 8), NSNumber(value: 1) ] as CFArray
+        [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
+          NSNumber(value: s.dataRateLimitSeconds) ] as CFArray
     VTSessionSetProperties(vt, propertyDictionary: props as CFDictionary)
     guard VTCompressionSessionPrepareToEncodeFrames(vt) == noErr else { throw EncoderError.noSession }
 
@@ -258,7 +305,11 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
             }
             offset += Int(nalLen)
             guard nalSize > 0, offset + nalSize <= length else { break }
-            for k in 0..<nalSize { idr.append(UInt8(bitPattern: dp[offset + k])) }
+            let nalType = UInt8(bitPattern: dp[offset]) & 0x1f
+            if nalType == 1 || nalType == 5 {
+                idr += [0, 0, 0, 1]
+                for k in 0..<nalSize { idr.append(UInt8(bitPattern: dp[offset + k])) }
+            }
             offset += nalSize
         }
         out.idr = idr
@@ -267,10 +318,29 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
 
     VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: pts)
     _ = sem.wait(timeout: .now() + 15)
-    VTCompressionSessionInvalidate(vt)
     if let f = failure { throw EncoderError.encodeFailed(f) }
     guard let r = raw else { throw EncoderError.encodeFailed("no output") }
     return r
+}
+
+func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
+                settings s: EncodeSettings) throws -> RawEncode {
+    try validatePresetSettings(s)
+    var failures = [String]()
+    for specification in presetEncoderSpecifications() {
+        do {
+            let candidate = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+                                              settings: s,
+                                              encoderSpecification: specification)
+            try validateEncodedPreset(candidate, expectedWidth: width, expectedHeight: height)
+            return candidate
+        } catch {
+            failures.append(error.localizedDescription)
+        }
+    }
+    throw EncoderError.encodeFailed(
+        "no VideoToolbox encoder configuration produced the real-stream SPS/PPS: "
+        + failures.joined(separator: " | "))
 }
 
 //==================================================================================================
@@ -279,37 +349,26 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
 
 func annexB(_ r: RawEncode) -> Data {
     var out = [UInt8]()
-    for nal in [r.sps, r.pps, r.idr] where !nal.isEmpty {
+    for nal in [r.sps, r.pps] where !nal.isEmpty {
         out += [0, 0, 0, 1]
         out += nal
     }
+    out += r.idr
     return Data(out)
 }
 
 //==================================================================================================
-//  one resolution, with the byte-budget search
+//  the current picture
 //==================================================================================================
 
-func encodeOne(image: CGImage, width: Int, height: Int,
-               settings: EncodeSettings, into directory: URL) throws -> EncodeResult {
+func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) throws -> EncodeResult {
+    // The output resolution is the imported PNG's actual pixel size.  There is no caller-supplied
+    // target size, so the image is never resampled to a panel dimension from another list.
+    let width = image.width
+    let height = image.height
     let px = try makePixelBuffer(image, width: width, height: height, fullRange: settings.fullRange)
 
-    var bitrate = settings.bitrateKbps > 0
-        ? settings.bitrateKbps
-        : max(64, Int(Double(settings.maxBytes * 8 * settings.fps) / 1000.0 * 1.6))
-    var best: RawEncode?
-    var bestRate = bitrate
-
-    for _ in 1...14 {
-        let r = try encodeOnce(pixelBuffer: px, width: width, height: height,
-                               bitrateKbps: bitrate, settings: settings)
-        if best == nil || r.total < best!.total { best = r; bestRate = bitrate }
-        if r.total <= settings.maxBytes { best = r; bestRate = bitrate; break }
-        let next = Int(Double(bitrate) * 0.8)
-        if next < 24 { break }
-        bitrate = next
-    }
-    guard let out = best else { throw EncoderError.encodeFailed("no encode") }
+    let out = try encodeOnce(pixelBuffer: px, width: width, height: height, settings: settings)
 
     let url = directory.appendingPathComponent("\(width)x\(height).h264")
     guard FileManager.default.createFile(atPath: url.path, contents: annexB(out)) else {
@@ -322,40 +381,8 @@ func encodeOne(image: CGImage, width: Int, height: Int,
     res.spsBytes = out.sps.count; res.ppsBytes = out.pps.count; res.idrBytes = out.idr.count
     res.profileIdc = out.profileIdc; res.levelIdc = out.levelIdc
     res.usedHardware = out.usedHardware
-    res.bitrateKbps = bestRate
-    res.budget = settings.maxBytes
+    res.averageBitrateKbps = settings.averageBitrateKbps
     res.fileName = url.lastPathComponent
     res.fileURL = url
     return res
-}
-
-//==================================================================================================
-//  the resolution list (from the car-model table) and the batch driver
-//==================================================================================================
-
-struct Resolution: Identifiable, Hashable {
-    let width: Int
-    let height: Int
-    let model: String
-    var id: String { "\(width)x\(height)" }
-}
-
-/// Bundled `resolutions.csv`: `width,height,model` per line.  Fall back to a small list so the app
-/// is usable even if the file is missing.
-func loadResolutions() -> [Resolution] {
-    guard let url = Bundle.main.url(forResource: "resolutions", withExtension: "csv"),
-          let text = try? String(contentsOf: url, encoding: .utf8) else {
-        return [Resolution(width: 800, height: 480, model: ""),
-                Resolution(width: 1280, height: 720, model: "")]
-    }
-    var out = [Resolution]()
-    // Swift treats CRLF as one grapheme, so split(separator: "\n") keeps the whole CSV as one line.
-    // Split on any newline character instead; the bundled CSV is generated on Windows with CRLF.
-    for line in text.split(whereSeparator: { $0.isNewline }).dropFirst() {
-        let f = line.split(separator: ",", omittingEmptySubsequences: false)
-        guard f.count >= 2, let w = Int(f[0]), let h = Int(f[1]) else { continue }
-        let model = f.count > 2 ? String(f[2]) : ""
-        out.append(Resolution(width: w, height: h, model: model))
-    }
-    return out
 }
