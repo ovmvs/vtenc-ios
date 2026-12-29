@@ -599,7 +599,8 @@ private func supportedEncoderKnobs(_ session: VTCompressionSession) -> [String] 
     let needles = ["quality", "qp", "bitrate", "datarate", "preset"]
 
     var rawProperties: CFDictionary?
-    if VTSessionCopySupportedPropertyDictionary(session, &rawProperties) == noErr,
+    if VTSessionCopySupportedPropertyDictionary(
+        session, supportedPropertyDictionaryOut: &rawProperties) == noErr,
        let rawProperties = rawProperties {
         let properties = rawProperties as NSDictionary
         for key in properties.allKeys {
