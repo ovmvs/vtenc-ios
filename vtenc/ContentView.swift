@@ -70,6 +70,7 @@ struct ContentView: View {
     @State private var fpsText = "60"
     @State private var gopText = "60"
     @State private var qualityText = "0.75"
+    @State private var maxAllowedFrameQPText = "24"
     @State private var averageBitrateText = "4000"
     @State private var dataRateLimitKbpsText = "8000"
     @State private var dataRateLimitSecondsText = "1"
@@ -128,6 +129,12 @@ struct ContentView: View {
                             .multilineTextAlignment(.trailing)
                     }
                     HStack {
+                        Text("MaxAllowedFrameQP (0–51)")
+                        TextField("24", text: $maxAllowedFrameQPText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
                         Text("AverageBitRate (kbps)")
                         TextField("4000", text: $averageBitrateText)
                             .keyboardType(.numbersAndPunctuation)
@@ -145,7 +152,7 @@ struct ContentView: View {
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                     }
-                    Text("优先使用完整 VideoProcessing VCP 编码链路；公开 ftfc 会忽略码率并拒绝 Quality。下方参数仅在所选路径接受时生效。")
+                    Text("优先使用 VideoProcessing VCP（EncoderUsage 42）。该路径接受 MaxAllowedFrameQP，但拒绝 Quality；AverageBitRate/DataRateLimits 目前不影响单帧 IDR。")
                         .font(.caption).foregroundColor(.secondary)
                     HStack { Text("Profile"); Spacer(); Text("High（固定）").foregroundColor(.secondary) }
                     HStack { Text("Level"); Spacer(); Text("Auto（固定）").foregroundColor(.secondary) }
@@ -250,6 +257,10 @@ struct ContentView: View {
               quality.isFinite, quality >= 0.0, quality <= 1.0 else {
             message = "Quality 必须是 0 到 1 之间的数值"; return nil
         }
+        guard let maxQP = Int(maxAllowedFrameQPText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              maxQP >= 0, maxQP <= 51 else {
+            message = "MaxAllowedFrameQP 必须是 0 到 51 的整数"; return nil
+        }
         guard let averageBitrate = Int(averageBitrateText.trimmingCharacters(in: .whitespacesAndNewlines)),
               averageBitrate > 0 else {
             message = "AverageBitRate 必须是正整数（kbps）"; return nil
@@ -273,6 +284,7 @@ struct ContentView: View {
         s.fps = fps
         s.gop = gop
         s.quality = quality
+        s.maxAllowedFrameQP = maxQP
         s.averageBitrateKbps = averageBitrate
         s.dataRateLimitKbps = dataRateKbps
         s.dataRateLimitSeconds = dataRateSeconds

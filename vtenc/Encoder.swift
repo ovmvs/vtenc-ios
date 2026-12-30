@@ -41,6 +41,11 @@ struct EncodeSettings {
     // produced the same 21,450 B IDR) and rejects Quality.  VideoProcessing VCP is the full AirPlay
     // encoder session, so it is tried first; these controls remain the user's knobs for that path.
     var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
+    // The private VCP path rejects Quality on iOS 27.1.  Apple's ScreenSharing VCP path uses
+    // MaxAllowedFrameQP instead.  On the usage-42 path the app reports MaxAllowedFrameQP accepted
+    // and Quality rejected, while varying Quality or the bitrate knobs left the IDR at 25,507 B;
+    // this bound is the knob to vary next.  The legacy usage-38 stream was QP 28 with a 21,454 B IDR.
+    var maxAllowedFrameQP = 24     // kVTCompressionPropertyKey_MaxAllowedFrameQP, 0...51
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
     var dataRateLimitSeconds = 1.0 // second DataRateLimits value
@@ -202,9 +207,6 @@ private struct PresetEncoderCandidate {
 private func presetSharedProperties() -> [String: CFTypeRef] {
     return [
         kVTCompressionPropertyKey_ReferenceBufferCount as String: NSNumber(value: 4),
-        // The private VCP path rejects Quality on iOS 27.1.  Apple's ScreenSharing VCP path uses
-        // MaxAllowedFrameQP instead; the current single-frame stream is QP 28, so cap it at 24.
-        kVTCompressionPropertyKey_MaxAllowedFrameQP as String: NSNumber(value: 24),
         kVTCompressionPropertyKey_ColorPrimaries as String:
             kCVImageBufferColorPrimaries_ITU_R_709_2 as CFString,
         kVTCompressionPropertyKey_TransferFunction as String:
@@ -526,6 +528,8 @@ private func vcpPresetProperties(settings s: EncodeSettings,
     properties[kVTCompressionPropertyKey_AverageBitRate as String] =
         NSNumber(value: s.averageBitrateKbps * 1000)
     properties[kVTCompressionPropertyKey_Quality as String] = NSNumber(value: s.quality)
+    properties[kVTCompressionPropertyKey_MaxAllowedFrameQP as String] =
+        NSNumber(value: s.maxAllowedFrameQP)
     properties[kVTCompressionPropertyKey_DataRateLimits as String] =
         [NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
          NSNumber(value: s.dataRateLimitSeconds)] as CFArray
@@ -692,6 +696,8 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         kVTCompressionPropertyKey_AverageBitRate as String:
             NSNumber(value: s.averageBitrateKbps * 1000),
         kVTCompressionPropertyKey_Quality as String: NSNumber(value: s.quality),
+        kVTCompressionPropertyKey_MaxAllowedFrameQP as String:
+            NSNumber(value: s.maxAllowedFrameQP),
     ]
     props[kVTCompressionPropertyKey_DataRateLimits as String] =
         [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
