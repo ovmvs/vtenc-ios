@@ -15,11 +15,12 @@
 //
 //  Profile (High), level (Auto), entropy mode (CABAC) and range (full range) are fixed because the
 //  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The public
-//  CarPlay-native ftvc Usage-38 path is tried first; it emits the captured 20-byte SPS/PPS
-//  (including the optional VUI bitstream-restriction block).  Other public VT candidates and the
-//  VideoProcessing VCP paths are fallbacks; the VCP Usage-42 path emits the same SPS without the
-//  optional block (16 bytes for 720p).  No byte of the resulting SPS/PPS/IDR is rewritten.  A
-//  nonmatching encode is an error.  All settings are fixed in EncodeSettings; the UI has no
+//  Usage-38 path is tried first, beginning with the explicit hardware encoder IDs (rtvc/gva/ave.avc);
+//  ftvc follows.  It emits the captured 20-byte SPS/PPS (including the optional VUI bitstream-
+//  restriction block).  Other public VT candidates and the VideoProcessing VCP paths are fallbacks;
+//  the VCP Usage-42 path emits the same SPS without the optional block (16 bytes for 720p).  No
+//  byte of the resulting SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  All
+//  settings are fixed in EncodeSettings; the UI has no
 //  parameter controls.  P frames, CABAC and full range stay on.
 
 import Foundation
@@ -39,9 +40,10 @@ struct EncodeSettings {
     var gop          = 60          // like a mirroring session; 1 = all-intra
     var profile      = "high"      // fixed: the real parameter sets require High
     var level        = "auto"      // fixed: the real parameter sets require auto level
-    // The public CarPlay-native ftvc Usage-38 path is tried first and has no working quality knob:
-    // it ignores AverageBitRate/DataRateLimits (800 and 200 kbps produced the same 21,450 B IDR)
-    // and rejects Quality.  The VCP paths are fallbacks; these defaults remain for those sessions.
+    // The public Usage-38 path is tried first (explicit hardware encoder IDs before ftvc) and has
+    // no working quality knob: it ignores AverageBitRate/DataRateLimits (800 and 200 kbps produced
+    // the same 21,450 B IDR) and rejects Quality.  The VCP paths are fallbacks; these defaults
+    // remain for those sessions.
     var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
@@ -290,14 +292,29 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     var gvaUsage42 = publicUsage42
     gvaUsage42[kVTVideoEncoderSpecification_EncoderID as String] =
         "com.apple.videotoolbox.videoencoder.h264.gva"
+    var rtvc38 = base
+    rtvc38[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
+    var gva38 = base
+    gva38[kVTVideoEncoderSpecification_EncoderID as String] =
+        "com.apple.videotoolbox.videoencoder.h264.gva"
+    var ave38 = base
+    ave38[kVTVideoEncoderSpecification_EncoderID as String] =
+        "com.apple.videotoolbox.videoencoder.h264.ave.avc"
     var standardUsage42 = base
     standardUsage42[vtSpecUsageKey] = 42
     let standardHardware = base
 
     return [
-        // Hardware is required for the primary candidate: the empty-spec ftvc Usage-38 session
-        // lets VideoToolbox choose software (the public read-back showed SW), while this variant
-        // passed the same real SPS/PPS/IDR validation in the candidate experiment.
+        // Usage 38 is tried first, starting with the explicit hardware encoder IDs.  ftvc with
+        // RequireHardwareAcceleratedVideoEncoder still reports SW, so test rtvc/gva/ave before it.
+        PresetEncoderCandidate(name: "VT rtvc + EncoderUsage 38 + require hardware",
+                               specification: rtvc38, properties: usage38),
+        PresetEncoderCandidate(name: "VT gva + EncoderUsage 38 + require hardware",
+                               specification: gva38, properties: usage38),
+        PresetEncoderCandidate(name: "VT ave.avc + EncoderUsage 38 + require hardware",
+                               specification: ave38, properties: usage38),
+        PresetEncoderCandidate(name: "VT standard hardware + EncoderUsage 38",
+                               specification: base, properties: usage38),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware (CarPlay native)",
                                specification: ftvcHardware38, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (no hardware requirement)",
