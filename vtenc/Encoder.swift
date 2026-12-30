@@ -14,13 +14,13 @@
 //      python _gen_screen_h264.py 1280x720 1280x720.h264 0
 //
 //  Profile (High), level (Auto), entropy mode (CABAC) and range (full range) are fixed because the
-//  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The public
-//  Usage-38 path is tried first, beginning with the explicit hardware encoder IDs (rtvc/gva/ave.avc);
-//  ftvc follows.  It emits the captured 20-byte SPS/PPS (including the optional VUI bitstream-
-//  restriction block).  Other public VT candidates are fallbacks.  The VideoProcessing VCP code
-//  stays in the tree but this hardware-selection build does not use it.  No byte of the resulting
-//  SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  All settings are fixed in
-//  EncodeSettings; the UI has no parameter controls.  P frames, CABAC and full range stay on.
+//  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  Only the
+//  encoder CarPlay uses is tried: the private ftvc codec type with EncoderUsage 38.  It emits the
+//  captured 20-byte SPS/PPS (including the optional VUI bitstream-restriction block).  The public
+//  API reports this session as software; the emitted SPS/PPS/IDR are the acceptance test, not the
+//  hardware flag.  The VideoProcessing VCP code stays in the tree but is not used.  No byte of the
+//  resulting SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  All settings are fixed
+//  in EncodeSettings; the UI has no parameter controls.  P frames, CABAC and full range stay on.
 
 import Foundation
 import CoreFoundation
@@ -39,10 +39,9 @@ struct EncodeSettings {
     var gop          = 60          // like a mirroring session; 1 = all-intra
     var profile      = "high"      // fixed: the real parameter sets require High
     var level        = "auto"      // fixed: the real parameter sets require auto level
-    // The public Usage-38 path is tried first (explicit hardware encoder IDs before ftvc) and has
-    // no working quality knob: it ignores AverageBitRate/DataRateLimits (800 and 200 kbps produced
-    // the same 21,450 B IDR) and rejects Quality.  The VCP code is not used in this
-    // hardware-selection build.
+    // The CarPlay ftvc Usage-38 path has no working quality knob: it ignores AverageBitRate/
+    // DataRateLimits (800 and 200 kbps produced the same 21,450 B IDR) and rejects Quality.
+    // The VCP code is not used in this build.
     var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
@@ -232,128 +231,19 @@ private let vtSpecUsageKey: String =
 private let vtSpecRequiredLowLatencyKey: String =
     videoToolboxStringConstant("kVTVideoEncoderSpecification_RequiredLowLatency") ?? "RequiredLowLatency"
 
-/// VideoToolbox encoder configurations tried in order.  The first one whose own output matches the
-/// real streams wins.  The private keys are the VCP/low-latency path used by Apple's streaming
-/// frameworks; an unsupported key simply makes that candidate fail and the next one is tried.
+/// The only encoder accepted is the one CarPlay uses: the private `ftvc` codec type with
+/// EncoderUsage 38.  Its reported hardware flag is informational; on the test device the session
+/// reports software even when hardware acceleration is requested, yet it emits the real 20-byte
+/// SPS/4-byte PPS target.  Generic H.264 encoders (rtvc, ave.avc, gva, standard hardware) are
+/// deliberately absent: even when one happens to emit the target SPS/PPS, it is not the encoder
+/// CarPlay runs.  An empty specification lets VideoToolbox pick its default ftvc implementation.
 private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
-    let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
-    let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
-    let base: [String: Any] = [hardware: true, requireHardware: true]
-    let rtvc = "com.apple.videotoolbox.videoencoder.h264.rtvc"
     let ftvc: CMVideoCodecType = 0x66747663
-    let shared = presetSharedProperties()
-    var usage1 = shared
-    usage1["EncoderUsage"] = NSNumber(value: 1)
-    var usage38 = shared
+    var usage38 = presetSharedProperties()
     usage38["EncoderUsage"] = NSNumber(value: 38)
-    var usage42 = shared
-    usage42["EncoderUsage"] = NSNumber(value: 42)
-
-    let ftvcNative: [String: Any] = [:]
-    let ftvcHardware38 = base
-    var ftvcLowLatency38 = base
-    ftvcLowLatency38["EnableLowLatencyRateControl"] = true
-    var ftvcSoftware38 = base
-    ftvcSoftware38[hardware] = false
-    ftvcSoftware38[requireHardware] = false
-    var vcpVT = base
-    vcpVT[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
-    vcpVT["EnableLowLatencyRateControl"] = true
-    vcpVT[vtSpecUsageKey] = 1
-    var vcpRequired = base
-    vcpRequired[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
-    vcpRequired[vtSpecRequiredLowLatencyKey] = true
-    vcpRequired[vtSpecUsageKey] = 1
-    var vcpOnly = base
-    vcpOnly[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
-    vcpOnly[vtSpecUsageKey] = 1
-    var publicLowLatency = base
-    publicLowLatency["EnableLowLatencyRateControl"] = true
-    var publicUsage42 = publicLowLatency
-    publicUsage42[vtSpecUsageKey] = 42
-    var rtvcUsage42 = vcpVT
-    rtvcUsage42[vtSpecUsageKey] = 42
-    var rtvcNoLatencyUsage42 = vcpOnly
-    rtvcNoLatencyUsage42[vtSpecUsageKey] = 42
-    var requiredUsage42 = vcpRequired
-    requiredUsage42[vtSpecUsageKey] = 42
-    var ftvcLowLatency = publicUsage42
-    ftvcLowLatency[kVTCompressionPropertyKey_ProfileLevel as String] = profileConstant("high")
-    var ftvcStandard = base
-    ftvcStandard[vtSpecUsageKey] = 42
-    ftvcStandard[kVTCompressionPropertyKey_ProfileLevel as String] = profileConstant("high")
-    var ftvcUsage1 = base
-    ftvcUsage1[vtSpecUsageKey] = 1
-    ftvcUsage1[kVTCompressionPropertyKey_ProfileLevel as String] = profileConstant("high")
-    var aveUsage42 = publicUsage42
-    aveUsage42[kVTVideoEncoderSpecification_EncoderID as String] =
-        "com.apple.videotoolbox.videoencoder.h264.ave.avc"
-    var gvaUsage42 = publicUsage42
-    gvaUsage42[kVTVideoEncoderSpecification_EncoderID as String] =
-        "com.apple.videotoolbox.videoencoder.h264.gva"
-    var rtvc38 = base
-    rtvc38[kVTVideoEncoderSpecification_EncoderID as String] = rtvc
-    var gva38 = base
-    gva38[kVTVideoEncoderSpecification_EncoderID as String] =
-        "com.apple.videotoolbox.videoencoder.h264.gva"
-    var ave38 = base
-    ave38[kVTVideoEncoderSpecification_EncoderID as String] =
-        "com.apple.videotoolbox.videoencoder.h264.ave.avc"
-    var standardUsage42 = base
-    standardUsage42[vtSpecUsageKey] = 42
-    let standardHardware = base
-
     return [
-        // Usage 38 is tried first, starting with the explicit hardware encoder IDs.  ftvc with
-        // RequireHardwareAcceleratedVideoEncoder still reports SW, so test rtvc/gva/ave before it.
-        PresetEncoderCandidate(name: "VT rtvc + EncoderUsage 38 + require hardware",
-                               specification: rtvc38, properties: usage38),
-        PresetEncoderCandidate(name: "VT gva + EncoderUsage 38 + require hardware",
-                               specification: gva38, properties: usage38),
-        PresetEncoderCandidate(name: "VT ave.avc + EncoderUsage 38 + require hardware",
-                               specification: ave38, properties: usage38),
-        PresetEncoderCandidate(name: "VT standard hardware + EncoderUsage 38",
-                               specification: base, properties: usage38),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware (CarPlay native)",
-                               specification: ftvcHardware38, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (no hardware requirement)",
-                               specification: ftvcNative, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
-                               specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
-                               specification: ftvcSoftware38, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 42 + low-latency",
-                               specification: ftvcLowLatency, properties: usage42, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 42", specification: ftvcStandard,
-                               properties: usage42, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 1", specification: ftvcUsage1,
-                               properties: usage1, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT public low-latency + EncoderUsage 42",
-                               specification: publicUsage42, properties: usage42),
-        PresetEncoderCandidate(name: "VT rtvc + EncoderUsage 42", specification: rtvcUsage42,
-                               properties: usage42),
-        PresetEncoderCandidate(name: "VT public low-latency + EncoderUsage 1",
-                               specification: publicLowLatency, properties: usage1),
-        PresetEncoderCandidate(name: "VT rtvc + EncoderUsage 1", specification: vcpVT,
-                               properties: usage1),
-        PresetEncoderCandidate(name: "VT rtvc + RequiredLowLatency + EncoderUsage 1",
-                               specification: vcpRequired, properties: usage1),
-        PresetEncoderCandidate(name: "VT rtvc + RequiredLowLatency + EncoderUsage 42",
-                               specification: requiredUsage42, properties: usage42),
-        PresetEncoderCandidate(name: "VT rtvc + Usage 42 (no latency key)",
-                               specification: rtvcNoLatencyUsage42, properties: usage42),
-        PresetEncoderCandidate(name: "VT rtvc + Usage 1 (no latency key)",
-                               specification: vcpOnly, properties: usage1),
-        PresetEncoderCandidate(name: "VT ave.avc + EncoderUsage 42 + low-latency",
-                               specification: aveUsage42, properties: usage42),
-        PresetEncoderCandidate(name: "VT gva + EncoderUsage 42 + low-latency",
-                               specification: gvaUsage42, properties: usage42),
-        PresetEncoderCandidate(name: "public low-latency", specification: publicLowLatency,
-                               properties: shared),
-        PresetEncoderCandidate(name: "VT standard hardware + EncoderUsage 42",
-                               specification: standardUsage42, properties: usage42),
-        PresetEncoderCandidate(name: "standard real-time", specification: standardHardware,
-                               properties: shared),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
+                               specification: [:], properties: usage38, codecType: ftvc),
     ]
 }
 
@@ -862,18 +752,15 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 settings s: EncodeSettings) throws -> RawEncode {
     try validatePresetSettings(s)
     var failures = [String]()
-    // Hardware-selection experiment (2026-12-30): public VideoToolbox candidates are tried in order
-    // and only accepted when both the SPS/PPS/IDR pass and VideoToolbox reports hardware encoding.
-    // VCP is not reached in this build: its hardware flag is set by this app rather than read back
-    // from a session, so it cannot answer whether the CarPlay-native stream ran on hardware.
+    // Only the CarPlay ftvc Usage-38 encoder is tried.  Acceptance is the raw SPS/PPS/IDR match;
+    // the hardware flag is reported in the result but deliberately not a gate.  This encoder
+    // reports software on the test device and is still the one whose parameter sets the real
+    // CarPlay streams use.  VCP is not reached in this build.
     for candidate in presetEncoderCandidates() {
         do {
             var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                    settings: s, candidate: candidate)
             try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
-            guard raw.usedHardware else {
-                throw EncoderError.encodeFailed("real-stream SPS/PPS/IDR but VideoToolbox reports software encoding")
-            }
             raw.attemptFailures = failures
             raw.candidateName = candidate.name
             return raw
@@ -882,7 +769,7 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         }
     }
     throw EncoderError.encodeFailed(
-        "no VideoToolbox hardware encoder configuration produced the real-stream SPS/PPS:\n"
+        "the CarPlay ftvc Usage-38 encoder did not produce the real-stream SPS/PPS:\n"
         + failures.joined(separator: "\n"))
 }
 
