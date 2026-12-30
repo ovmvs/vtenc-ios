@@ -377,22 +377,19 @@ private struct VCPPresetCandidate {
     let name: String
     let codecType: CMVideoCodecType
     let usage: Int?
-    var lowLatency = false
 }
 
 private func vcpPresetCandidates() -> [VCPPresetCandidate] {
     let ftvc: CMVideoCodecType = 0x66747663
+    // Usage 42 is the value Apple's ScreenSharing VCP path passes in the create specification,
+    // and it sets MaxAllowedFrameQP afterwards.  Try it before CarPlay's legacy usage 38: 38 is
+    // known to produce the target SPS/PPS but ignores every quality/rate knob.  The create-time
+    // "EnableLowLatencyRateControl" key is not accepted by VCPCompressionSessionCreate (-12902).
     return [
-        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38 + low-latency",
-                           codecType: ftvc, usage: 38, lowLatency: true),
-        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42 + low-latency",
-                           codecType: ftvc, usage: 42, lowLatency: true),
-        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 1 + low-latency",
-                           codecType: ftvc, usage: 1, lowLatency: true),
-        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38",
-                           codecType: ftvc, usage: 38),
         VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42",
                            codecType: ftvc, usage: 42),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38",
+                           codecType: ftvc, usage: 38),
         VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 1",
                            codecType: ftvc, usage: 1),
         VCPPresetCandidate(name: "VideoProcessing avc1 + EncoderUsage 42",
@@ -493,7 +490,7 @@ private final class VCPPresetOutput {
     }
 }
 
-private func vcpPresetSpecification(usage: Int?, lowLatency: Bool) -> [String: Any] {
+private func vcpPresetSpecification(usage: Int?) -> [String: Any] {
     let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
     let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
     var specification: [String: Any] = [
@@ -506,10 +503,6 @@ private func vcpPresetSpecification(usage: Int?, lowLatency: Bool) -> [String: A
         // The create-time key is the encoder-specification spelling.  The session-property spelling
         // below is "EncoderUsage"; both are needed by the streaming path on current iOS.
         specification["Usage"] = NSNumber(value: usage)
-    }
-    if lowLatency {
-        // MaxAllowedFrameQP is expected to work only in the low-latency rate-control mode.
-        specification["EnableLowLatencyRateControl"] = true
     }
     return specification
 }
@@ -559,7 +552,7 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     var created: Unmanaged<AnyObject>?
     let createStatus = api.create(
         kCFAllocatorDefault, Int32(width), Int32(height), candidate.codecType,
-        vcpPresetSpecification(usage: candidate.usage, lowLatency: candidate.lowLatency) as CFDictionary,
+        vcpPresetSpecification(usage: candidate.usage) as CFDictionary,
         attributes as CFDictionary, nil, VCPPresetOutput.callback, refcon.toOpaque(), &created)
     guard createStatus == noErr else {
         refcon.release()
