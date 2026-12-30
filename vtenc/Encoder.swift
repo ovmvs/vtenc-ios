@@ -295,10 +295,13 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     let standardHardware = base
 
     return [
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
-                               specification: ftvcNative, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware",
+        // Hardware is required for the primary candidate: the empty-spec ftvc Usage-38 session
+        // lets VideoToolbox choose software (the public read-back showed SW), while this variant
+        // passed the same real SPS/PPS/IDR validation in the candidate experiment.
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware (CarPlay native)",
                                specification: ftvcHardware38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (no hardware requirement)",
+                               specification: ftvcNative, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
                                specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
