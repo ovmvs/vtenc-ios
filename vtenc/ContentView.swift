@@ -327,6 +327,7 @@ struct ContentView: View {
                     self.progress = 1
                     self.busy = false
                     var summary = "输出 \(res.fileName)；编码器 \(res.candidateName)；" +
+                        "MaxAllowedFrameQP \(res.maxAllowedFrameQP)；" +
                         "Quality \(res.quality)；" +
                         "AverageBitRate \(res.averageBitrateKbps) kbps / DataRateLimits " +
                         "\(res.peakBitrateKbps) kbps / \(res.dataRateLimitSeconds) 秒；" +

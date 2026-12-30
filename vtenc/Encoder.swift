@@ -67,6 +67,7 @@ struct EncodeResult {
     var usedHardware = false
     var averageBitrateKbps = 0
     var quality = 0.0
+    var maxAllowedFrameQP = 24
     var peakBitrateKbps = 0
     var dataRateLimitSeconds = 0.0
     var candidateName = ""
@@ -887,6 +888,7 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.usedHardware = out.usedHardware
     res.averageBitrateKbps = settings.averageBitrateKbps
     res.quality = settings.quality
+    res.maxAllowedFrameQP = settings.maxAllowedFrameQP
     res.peakBitrateKbps = settings.dataRateLimitKbps
     res.dataRateLimitSeconds = settings.dataRateLimitSeconds
     res.candidateName = out.candidateName
