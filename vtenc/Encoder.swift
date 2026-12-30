@@ -14,12 +14,13 @@
 //      python _gen_screen_h264.py 1280x720 1280x720.h264 0
 //
 //  Profile (High), level (Auto), entropy mode (CABAC) and range (full range) are fixed because the
-//  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The encoder
-//  tries the VCP and legacy candidates and supplies the real streams' colour tags; no byte of the
-//  resulting SPS/PPS/IDR is rewritten.  The 720p SPS must include the optional VUI
-//  bitstream-restriction block (20 bytes), the PPS must be 28EE3CB0 and the IDR must match the
-//  captured layout.  A nonmatching encode is an error.  Quality, AverageBitRate, the DataRateLimits
-//  window, fps and GOP are supplied by the user; P frames, CABAC and full range are fixed on.
+//  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The public
+//  CarPlay-native ftvc Usage-38 path is tried first; it emits the captured 20-byte SPS/PPS
+//  (including the optional VUI bitstream-restriction block).  Other public VT candidates and the
+//  VideoProcessing VCP paths are fallbacks; the VCP Usage-42 path emits the same SPS without the
+//  optional block (16 bytes for 720p).  No byte of the resulting SPS/PPS/IDR is rewritten.  A
+//  nonmatching encode is an error.  All settings are fixed in EncodeSettings; the UI has no
+//  parameter controls.  P frames, CABAC and full range stay on.
 
 import Foundation
 import CoreFoundation
@@ -38,16 +39,10 @@ struct EncodeSettings {
     var gop          = 60          // like a mirroring session; 1 = all-intra
     var profile      = "high"      // fixed: the real parameter sets require High
     var level        = "auto"      // fixed: the real parameter sets require auto level
-    // The public ftvc single-frame path ignores AverageBitRate/DataRateLimits (800 and 200 kbps
-    // produced the same 21,450 B IDR) and rejects Quality.  VideoProcessing VCP is the full AirPlay
-    // encoder session, so it is tried first; these controls remain the user's knobs for that path.
+    // The public CarPlay-native ftvc Usage-38 path is tried first and has no working quality knob:
+    // it ignores AverageBitRate/DataRateLimits (800 and 200 kbps produced the same 21,450 B IDR)
+    // and rejects Quality.  The VCP paths are fallbacks; these defaults remain for those sessions.
     var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
-    // The private VCP path rejects Quality on iOS 27.1.  Apple's ScreenSharing VCP path uses
-    // MaxAllowedFrameQP instead.  51 is the default: it stays on the Usage-42 path (actual SliceQPY
-    // 29, 20,242 B IDR in the first measurement).  A 0 value makes Usage 42 return no sample buffer
-    // and falls back to Usage 38, which rejects MaxAllowedFrameQP.  AverageBitRate/DataRateLimits
-    // still do not move a single-frame IDR.
-    var maxAllowedFrameQP = 51     // kVTCompressionPropertyKey_MaxAllowedFrameQP, 0...51
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
     var dataRateLimitSeconds = 1.0 // second DataRateLimits value
@@ -69,7 +64,6 @@ struct EncodeResult {
     var usedHardware = false
     var averageBitrateKbps = 0
     var quality = 0.0
-    var maxAllowedFrameQP = 51
     var peakBitrateKbps = 0
     var dataRateLimitSeconds = 0.0
     var candidateName = ""
@@ -301,6 +295,14 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
     let standardHardware = base
 
     return [
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
+                               specification: ftvcNative, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware",
+                               specification: ftvcHardware38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
+                               specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
+        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
+                               specification: ftvcSoftware38, properties: usage38, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 42 + low-latency",
                                specification: ftvcLowLatency, properties: usage42, codecType: ftvc),
         PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 42", specification: ftvcStandard,
@@ -333,18 +335,6 @@ private func presetEncoderCandidates() -> [PresetEncoderCandidate] {
                                specification: standardUsage42, properties: usage42),
         PresetEncoderCandidate(name: "standard real-time", specification: standardHardware,
                                properties: shared),
-        // Usage 38 is the CarPlay-native encoder and produces the 20-byte SPS, but it rejects
-        // MaxAllowedFrameQP.  It is deliberately the last group: the Usage 42/1 candidates (VCP
-        // first, then public VT) must fail the strict 20-byte-SPS check before the search settles
-        // for an encoder that ignores the QP knob.
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 (CarPlay native)",
-                               specification: ftvcNative, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + require hardware",
-                               specification: ftvcHardware38, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + low-latency",
-                               specification: ftvcLowLatency38, properties: usage38, codecType: ftvc),
-        PresetEncoderCandidate(name: "VT ftvc + EncoderUsage 38 + software",
-                               specification: ftvcSoftware38, properties: usage38, codecType: ftvc),
     ]
 }
 
@@ -404,25 +394,20 @@ private struct VCPPresetCandidate {
     let name: String
     let codecType: CMVideoCodecType
     let usage: Int?
-    var extraSpec: [String: Any] = [:]
 }
 
 private func vcpPresetCandidates() -> [VCPPresetCandidate] {
     let ftvc: CMVideoCodecType = 0x66747663
-    // Usage 42 is the value Apple's ScreenSharing VCP path passes in the create specification,
-    // and it sets MaxAllowedFrameQP afterwards.  Try it before CarPlay's legacy usage 38: 38 is
-    // known to produce the target SPS/PPS but ignores every quality/rate knob.  The create-time
-    // "EnableLowLatencyRateControl" key is not accepted by VCPCompressionSessionCreate (-12902).
-    //
-    // Usage-38 VCP is intentionally absent: it emits the target 20-byte SPS but rejects
-    // MaxAllowedFrameQP.  The public Usage-38 variants at the end remain the last-resort fallback,
-    // after every Usage-42/1 candidate (VCP first, then public VT) fails the strict 20-byte-SPS check.
+    // These VCP candidates are fallbacks only: the public list is tried first and starts with
+    // CarPlay's native ftvc Usage-38 candidate.  Usage 42 is the value Apple's ScreenSharing VCP
+    // path passes in the create specification.  The
+    // create-time "EnableLowLatencyRateControl" key is not accepted by VCPCompressionSessionCreate
+    // (-12902).  Usage 38 stays here too as a 20-byte-SPS fallback.
     return [
         VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42",
                            codecType: ftvc, usage: 42),
-        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 42 + RequiredLowLatency",
-                           codecType: ftvc, usage: 42,
-                           extraSpec: [vtSpecRequiredLowLatencyKey: true]),
+        VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 38",
+                           codecType: ftvc, usage: 38),
         VCPPresetCandidate(name: "VideoProcessing ftvc + EncoderUsage 1",
                            codecType: ftvc, usage: 1),
         VCPPresetCandidate(name: "VideoProcessing avc1 + EncoderUsage 42",
@@ -523,7 +508,7 @@ private final class VCPPresetOutput {
     }
 }
 
-private func vcpPresetSpecification(usage: Int?, extraSpec: [String: Any] = [:]) -> [String: Any] {
+private func vcpPresetSpecification(usage: Int?) -> [String: Any] {
     let hardware = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String
     let requireHardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String
     var specification: [String: Any] = [
@@ -536,9 +521,6 @@ private func vcpPresetSpecification(usage: Int?, extraSpec: [String: Any] = [:])
         // The create-time key is the exported VideoToolbox constant, not a guessed spelling.  The
         // session-property spelling below is "EncoderUsage"; both are needed by the streaming path.
         specification[vtSpecUsageKey] = NSNumber(value: usage)
-    }
-    for (key, value) in extraSpec {
-        specification[key] = value
     }
     return specification
 }
@@ -562,8 +544,6 @@ private func vcpPresetProperties(settings s: EncodeSettings,
     properties[kVTCompressionPropertyKey_AverageBitRate as String] =
         NSNumber(value: s.averageBitrateKbps * 1000)
     properties[kVTCompressionPropertyKey_Quality as String] = NSNumber(value: s.quality)
-    properties[kVTCompressionPropertyKey_MaxAllowedFrameQP as String] =
-        NSNumber(value: s.maxAllowedFrameQP)
     properties[kVTCompressionPropertyKey_DataRateLimits as String] =
         [NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
          NSNumber(value: s.dataRateLimitSeconds)] as CFArray
@@ -590,7 +570,7 @@ private func encodeVCPAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: In
     var created: Unmanaged<AnyObject>?
     let createStatus = api.create(
         kCFAllocatorDefault, Int32(width), Int32(height), candidate.codecType,
-        vcpPresetSpecification(usage: candidate.usage, extraSpec: candidate.extraSpec) as CFDictionary,
+        vcpPresetSpecification(usage: candidate.usage) as CFDictionary,
         attributes as CFDictionary, nil, VCPPresetOutput.callback, refcon.toOpaque(), &created)
     guard createStatus == noErr else {
         refcon.release()
@@ -730,8 +710,6 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
         kVTCompressionPropertyKey_AverageBitRate as String:
             NSNumber(value: s.averageBitrateKbps * 1000),
         kVTCompressionPropertyKey_Quality as String: NSNumber(value: s.quality),
-        kVTCompressionPropertyKey_MaxAllowedFrameQP as String:
-            NSNumber(value: s.maxAllowedFrameQP),
     ]
     props[kVTCompressionPropertyKey_DataRateLimits as String] =
         [ NSNumber(value: (s.dataRateLimitKbps * 1000) / 8),
@@ -843,21 +821,24 @@ private func encoderFailureDetail(_ error: Error) -> String {
     return message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
 }
 
-/// EXPERIMENT: the output must have both the complete 20-byte SPS and a working QP knob.
-///
-/// Requiring only the SPS would let a valid Usage-38 candidate (which rejects MaxAllowedFrameQP)
-/// take the first success and hide every later candidate.  This gate makes each candidate report
-/// which of the two requirements it missed.  Remove it once a native 20-byte-SPS + QP path is known.
-private func requireNativeQPControl(_ raw: RawEncode) throws {
-    guard raw.appliedKnobs.contains(where: { $0.localizedCaseInsensitiveContains("MaxAllowedFrameQP") }) else {
-        throw EncoderError.encodeFailed("real-stream SPS/PPS/IDR but MaxAllowedFrameQP was not accepted")
-    }
-}
-
 func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 settings s: EncodeSettings) throws -> RawEncode {
     try validatePresetSettings(s)
     var failures = [String]()
+    // CarPlay's native ftvc Usage-38 path is primary: public VT candidates are tried before the
+    // VideoProcessing VCP fallbacks.  The native path is the one that emits the captured 20-byte SPS.
+    for candidate in presetEncoderCandidates() {
+        do {
+            var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
+                                                   settings: s, candidate: candidate)
+            try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+            raw.attemptFailures = failures
+            raw.candidateName = candidate.name
+            return raw
+        } catch {
+            failures.append("\(candidate.name): \(encoderFailureDetail(error))")
+        }
+    }
     do {
         let api = try VCPPresetAPI.load()
         for candidate in vcpPresetCandidates() {
@@ -865,7 +846,6 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 var raw = try encodeVCPAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                settings: s, candidate: candidate, api: api)
                 try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
-                try requireNativeQPControl(raw)
                 raw.attemptFailures = failures
                 raw.candidateName = candidate.name
                 return raw
@@ -876,21 +856,8 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     } catch {
         failures.append("VideoProcessing API: \(encoderFailureDetail(error))")
     }
-    for candidate in presetEncoderCandidates() {
-        do {
-            var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
-                                                   settings: s, candidate: candidate)
-            try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
-            try requireNativeQPControl(raw)
-            raw.attemptFailures = failures
-            raw.candidateName = candidate.name
-            return raw
-        } catch {
-            failures.append("\(candidate.name): \(encoderFailureDetail(error))")
-        }
-    }
     throw EncoderError.encodeFailed(
-        "no VideoToolbox encoder configuration produced the real-stream 20-byte SPS with MaxAllowedFrameQP accepted:\n"
+        "no VideoToolbox encoder configuration produced the real-stream SPS/PPS:\n"
         + failures.joined(separator: "\n"))
 }
 
@@ -934,7 +901,6 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.usedHardware = out.usedHardware
     res.averageBitrateKbps = settings.averageBitrateKbps
     res.quality = settings.quality
-    res.maxAllowedFrameQP = settings.maxAllowedFrameQP
     res.peakBitrateKbps = settings.dataRateLimitKbps
     res.dataRateLimitSeconds = settings.dataRateLimitSeconds
     res.candidateName = out.candidateName
