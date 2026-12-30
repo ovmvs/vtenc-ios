@@ -181,6 +181,14 @@ struct ContentView: View {
                             Text("L\(r.levelIdc)").font(.caption).foregroundColor(.secondary)
                             Text(r.usedHardware ? "HW" : "SW").font(.caption).foregroundColor(.secondary)
                         }
+                        if !r.attemptFailures.isEmpty {
+                            Text("先前候选被拒绝：")
+                                .font(.caption2).foregroundColor(.secondary)
+                            ForEach(r.attemptFailures, id: \.self) { reason in
+                                Text(reason)
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                        }
                     }
                 }
             }

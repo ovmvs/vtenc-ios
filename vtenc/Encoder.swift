@@ -68,6 +68,7 @@ struct EncodeResult {
     var setupDiagnostics = [String]()
     var supportedKnobs = [String]()
     var appliedKnobs = [String]()
+    var attemptFailures = [String]()
     var fileName = ""
     var fileURL: URL?
 }
@@ -180,6 +181,7 @@ struct RawEncode {
     var candidateName = ""
     var supportedKnobs = [String]()
     var appliedKnobs = [String]()
+    var attemptFailures = [String]()
     var total: Int {
         let parameterSetBytes = (sps.isEmpty ? 0 : 4 + sps.count) + (pps.isEmpty ? 0 : 4 + pps.count)
         return parameterSetBytes + idr.count
@@ -819,6 +821,7 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 var raw = try encodeVCPAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                settings: s, candidate: candidate, api: api)
                 try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+                raw.attemptFailures = failures
                 raw.candidateName = candidate.name
                 return raw
             } catch {
@@ -833,6 +836,7 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
             var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                    settings: s, candidate: candidate)
             try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+            raw.attemptFailures = failures
             raw.candidateName = candidate.name
             return raw
         } catch {
@@ -890,6 +894,7 @@ func encodeOne(image: CGImage, settings: EncodeSettings, into directory: URL) th
     res.setupDiagnostics = out.diagnostics
     res.supportedKnobs = out.supportedKnobs
     res.appliedKnobs = out.appliedKnobs
+    res.attemptFailures = out.attemptFailures
     res.fileName = url.lastPathComponent
     res.fileURL = url
     return res
