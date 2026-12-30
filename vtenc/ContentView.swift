@@ -70,7 +70,7 @@ struct ContentView: View {
     @State private var fpsText = "60"
     @State private var gopText = "60"
     @State private var qualityText = "0.75"
-    @State private var maxAllowedFrameQPText = "24"
+    @State private var maxAllowedFrameQPText = "51"
     @State private var averageBitrateText = "4000"
     @State private var dataRateLimitKbpsText = "8000"
     @State private var dataRateLimitSecondsText = "1"
@@ -130,7 +130,7 @@ struct ContentView: View {
                     }
                     HStack {
                         Text("MaxAllowedFrameQP (0–51)")
-                        TextField("24", text: $maxAllowedFrameQPText)
+                        TextField("51", text: $maxAllowedFrameQPText)
                             .keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.trailing)
                     }
@@ -153,6 +153,8 @@ struct ContentView: View {
                             .multilineTextAlignment(.trailing)
                     }
                     Text("优先使用 VideoProcessing VCP（EncoderUsage 42）。该路径接受 MaxAllowedFrameQP，但拒绝 Quality；AverageBitRate/DataRateLimits 目前不影响单帧 IDR。")
+                        .font(.caption).foregroundColor(.secondary)
+                    Text("严格校验要求真实 20 B SPS（含 VUI bitstream-restriction）且 MaxAllowedFrameQP 被接受；不满足的候选会被拒收，候选列表会记录原因。")
                         .font(.caption).foregroundColor(.secondary)
                     HStack { Text("Profile"); Spacer(); Text("High（固定）").foregroundColor(.secondary) }
                     HStack { Text("Level"); Spacer(); Text("Auto（固定）").foregroundColor(.secondary) }

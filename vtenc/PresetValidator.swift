@@ -1,13 +1,15 @@
 //  PresetValidator.swift — verify that VideoToolbox itself produced the real-stream parameter sets.
 //
-//  Nothing in this file rewrites SPS, PPS or slice bytes.  The encoder first requests CarPlay's
-//  legacy ftvc path (EncoderUsage 38), then Apple's low-latency and VCP alternatives, and supplies
-//  the real streams' BT.709 / BT.601 / full-range colour signalling.  The selected encoder path is
-//  what makes VideoToolbox emit the target frame_num / POC widths and bitstream restriction.  We
-//  then parse its actual output and reject any encode that does not already match the captured
-//  streams.  The usage-42 ScreenSharing path is also accepted with the same SPS minus the optional
-//  VUI bitstream-restriction block (16 instead of 20 bytes for 720p).  This is deliberately a
-//  one-way check: the preset is never patched.
+//  Nothing in this file rewrites SPS, PPS or slice bytes.  The encoder tries CarPlay's legacy ftvc
+//  path (EncoderUsage 38), the low-latency alternatives and Apple's VCP ScreenSharing path, and
+//  supplies the real streams' BT.709 / BT.601 / full-range colour signalling.  The selected encoder
+//  path must make VideoToolbox emit the target frame_num / POC widths and the VUI
+//  bitstream-restriction block.
+//
+//  The usage-42 ScreenSharing path currently returns the same 720p SPS without the optional VUI
+//  bitstream-restriction block (16 instead of 20 bytes).  That shortened form is NOT accepted here:
+//  the candidate search must find a path that emits the complete captured 20-byte SPS, with the QP
+//  property accepted, before a stream is written.  PPS and IDR bytes stay untouched.
 
 import Foundation
 
@@ -15,13 +17,6 @@ private let expectedPresetPPS: [UInt8] = [0x28, 0xEE, 0x3C, 0xB0]
 private let expectedSPS720: [UInt8] = [
     0x27, 0x64, 0x00, 0x20, 0xAC, 0x13, 0x14, 0x50, 0x14, 0x01,
     0x6E, 0x9B, 0x80, 0x80, 0x83, 0x03, 0x68, 0x22, 0x11, 0x96,
-]
-// Usage 42 (the ScreenSharing VCP path) omits the optional VUI bitstream-restriction block, which
-// shortens the 720p SPS from 20 to 16 bytes.  It keeps the same profile, level, reference count
-// and colour VUI as the captured usage-38 stream.
-private let expectedSPS720NoRestriction: [UInt8] = [
-    0x27, 0x64, 0x00, 0x20, 0xAC, 0x13, 0x14, 0x50, 0x14, 0x01,
-    0x6E, 0x9B, 0x80, 0x80, 0x83, 0x01,
 ]
 private let expectedSPS480: [UInt8] = [
     0x27, 0x64, 0x00, 0x1F, 0xAC, 0x13, 0x14, 0x50, 0x32, 0x0F,
@@ -189,18 +184,18 @@ private func presetCheckSPS(_ sps: [UInt8], width: Int, height: Int) throws {
     guard try reader.readBits(1) == 0 else {
         throw presetCheckFailure("VideoToolbox emitted pic_struct VUI")
     }
-    // The bitstream-restriction block is optional in the VUI.  Usage 38 (the captured iPhone
-    // stream) emits it; usage 42 finishes the VUI after the colour description and emits a 16-byte
-    // SPS.  Check its fields only when it is present.
-    if try reader.readBits(1) == 1 {
-        guard try reader.readBits(1) == 1 else {
-            throw presetCheckFailure("unexpected motion-vector restriction")
-        }
-        guard try reader.readUE() == 2, try reader.readUE() == 1,
-              try reader.readUE() == 16, try reader.readUE() == 16,
-              try reader.readUE() == 0, try reader.readUE() == 4 else {
-            throw presetCheckFailure("VideoToolbox bitstream restriction differs from the real stream")
-        }
+    // The captured 720p SPS carries this optional block.  It is required here: the shortened
+    // Usage-42 form is rejected and the candidate search moves on.
+    guard try reader.readBits(1) == 1 else {
+        throw presetCheckFailure("VUI bitstream-restriction block is missing")
+    }
+    guard try reader.readBits(1) == 1 else {
+        throw presetCheckFailure("unexpected motion-vector restriction")
+    }
+    guard try reader.readUE() == 2, try reader.readUE() == 1,
+          try reader.readUE() == 16, try reader.readUE() == 16,
+          try reader.readUE() == 0, try reader.readUE() == 4 else {
+        throw presetCheckFailure("VideoToolbox bitstream restriction differs from the real stream")
     }
     guard try reader.readBits(1) == 1 else {
         throw presetCheckFailure("SPS RBSP trailing bits are missing")
@@ -211,10 +206,10 @@ private func presetCheckSPS(_ sps: [UInt8], width: Int, height: Int) throws {
         }
     }
 
-    // Exact fingerprints for the two streams captured from a real iPhone.  These are comparison
-    // targets only; the bytes returned to the caller are the untouched VideoToolbox NALs.
+    // Exact fingerprints for the two streams captured from a real iPhone.  There is no shortened-
+    // form acceptance: an output that differs in any byte is rejected.
     if width == 1280 && height == 720 {
-        guard sps == expectedSPS720 || sps == expectedSPS720NoRestriction else {
+        guard sps == expectedSPS720 else {
             throw presetCheckFailure("VideoToolbox SPS \(presetHex(sps)) is not the real 720p SPS")
         }
     } else if width == 800 && height == 480 {
