@@ -17,11 +17,10 @@
 //  preset must come out of VideoToolbox with the real iPhone streams' parameter sets.  The public
 //  Usage-38 path is tried first, beginning with the explicit hardware encoder IDs (rtvc/gva/ave.avc);
 //  ftvc follows.  It emits the captured 20-byte SPS/PPS (including the optional VUI bitstream-
-//  restriction block).  Other public VT candidates and the VideoProcessing VCP paths are fallbacks;
-//  the VCP Usage-42 path emits the same SPS without the optional block (16 bytes for 720p).  No
-//  byte of the resulting SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  All
-//  settings are fixed in EncodeSettings; the UI has no
-//  parameter controls.  P frames, CABAC and full range stay on.
+//  restriction block).  Other public VT candidates are fallbacks.  The VideoProcessing VCP code
+//  stays in the tree but this hardware-selection build does not use it.  No byte of the resulting
+//  SPS/PPS/IDR is rewritten.  A nonmatching encode is an error.  All settings are fixed in
+//  EncodeSettings; the UI has no parameter controls.  P frames, CABAC and full range stay on.
 
 import Foundation
 import CoreFoundation
@@ -42,8 +41,8 @@ struct EncodeSettings {
     var level        = "auto"      // fixed: the real parameter sets require auto level
     // The public Usage-38 path is tried first (explicit hardware encoder IDs before ftvc) and has
     // no working quality knob: it ignores AverageBitRate/DataRateLimits (800 and 200 kbps produced
-    // the same 21,450 B IDR) and rejects Quality.  The VCP paths are fallbacks; these defaults
-    // remain for those sessions.
+    // the same 21,450 B IDR) and rejects Quality.  The VCP code is not used in this
+    // hardware-selection build.
     var quality = 0.75            // kVTCompressionPropertyKey_Quality, 0.0...1.0
     var averageBitrateKbps = 4000  // kVTCompressionPropertyKey_AverageBitRate, in kbps
     var dataRateLimitKbps = 8000   // first DataRateLimits value before bytes/s conversion
@@ -685,6 +684,27 @@ private func supportedEncoderKnobs(_ session: VTCompressionSession) -> [String] 
     return names.sorted()
 }
 
+/// Read the hardware-acceleration property the way the framework publishes it (CFBoolean), instead
+/// of assuming a bridge to Swift Bool.  Also called after the first frame: some encoders only
+/// publish the final choice once encoding has actually started.
+private func hardwareAccelerated(_ session: VTCompressionSession) -> Bool? {
+    var value: CFTypeRef?
+    guard VTSessionCopyProperty(session,
+                                key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                allocator: kCFAllocatorDefault,
+                                valueOut: &value) == noErr,
+          let value = value else {
+        return nil
+    }
+    if CFGetTypeID(value) == CFBooleanGetTypeID() {
+        return CFBooleanGetValue(value as! CFBoolean)
+    }
+    if let number = value as? NSNumber {
+        return number.boolValue
+    }
+    return nil
+}
+
 private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                            settings s: EncodeSettings,
                            candidate: PresetEncoderCandidate) throws -> RawEncode {
@@ -755,11 +775,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     }
     guard VTCompressionSessionPrepareToEncodeFrames(vt) == noErr else { throw EncoderError.noSession }
 
-    var hwRef: CFTypeRef?
-    var usedHW = false
-    if VTSessionCopyProperty(vt, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                             allocator: kCFAllocatorDefault, valueOut: &hwRef) == noErr,
-       let flag = hwRef as? Bool, flag { usedHW = true }
+    let hwBefore = hardwareAccelerated(vt)
 
     let sem = DispatchSemaphore(value: 0)
     var raw: RawEncode?
@@ -777,7 +793,7 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
             failure = "no sample buffer"; return
         }
         var out = RawEncode()
-        out.usedHardware = usedHW
+        out.usedHardware = hwBefore ?? false
         out.diagnostics = propertyDiagnostics
         out.supportedKnobs = supportedKnobs
         out.appliedKnobs = appliedKnobs
@@ -829,7 +845,8 @@ private func encodeAttempt(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
     VTCompressionSessionCompleteFrames(vt, untilPresentationTimeStamp: pts)
     _ = sem.wait(timeout: .now() + 15)
     if let f = failure { throw EncoderError.encodeFailed(f) }
-    guard let r = raw else { throw EncoderError.encodeFailed("no output") }
+    guard var r = raw else { throw EncoderError.encodeFailed("no output") }
+    r.usedHardware = hardwareAccelerated(vt) ?? (hwBefore ?? false)
     return r
 }
 
@@ -845,13 +862,18 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
                 settings s: EncodeSettings) throws -> RawEncode {
     try validatePresetSettings(s)
     var failures = [String]()
-    // CarPlay's native ftvc Usage-38 path is primary: public VT candidates are tried before the
-    // VideoProcessing VCP fallbacks.  The native path is the one that emits the captured 20-byte SPS.
+    // Hardware-selection experiment (2026-12-30): public VideoToolbox candidates are tried in order
+    // and only accepted when both the SPS/PPS/IDR pass and VideoToolbox reports hardware encoding.
+    // VCP is not reached in this build: its hardware flag is set by this app rather than read back
+    // from a session, so it cannot answer whether the CarPlay-native stream ran on hardware.
     for candidate in presetEncoderCandidates() {
         do {
             var raw: RawEncode = try encodeAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
                                                    settings: s, candidate: candidate)
             try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
+            guard raw.usedHardware else {
+                throw EncoderError.encodeFailed("real-stream SPS/PPS/IDR but VideoToolbox reports software encoding")
+            }
             raw.attemptFailures = failures
             raw.candidateName = candidate.name
             return raw
@@ -859,25 +881,8 @@ func encodeOnce(pixelBuffer: CVPixelBuffer, width: Int, height: Int,
             failures.append("\(candidate.name): \(encoderFailureDetail(error))")
         }
     }
-    do {
-        let api = try VCPPresetAPI.load()
-        for candidate in vcpPresetCandidates() {
-            do {
-                var raw = try encodeVCPAttempt(pixelBuffer: pixelBuffer, width: width, height: height,
-                                               settings: s, candidate: candidate, api: api)
-                try validateEncodedPreset(raw, expectedWidth: width, expectedHeight: height)
-                raw.attemptFailures = failures
-                raw.candidateName = candidate.name
-                return raw
-            } catch {
-                failures.append("\(candidate.name): \(encoderFailureDetail(error))")
-            }
-        }
-    } catch {
-        failures.append("VideoProcessing API: \(encoderFailureDetail(error))")
-    }
     throw EncoderError.encodeFailed(
-        "no VideoToolbox encoder configuration produced the real-stream SPS/PPS:\n"
+        "no VideoToolbox hardware encoder configuration produced the real-stream SPS/PPS:\n"
         + failures.joined(separator: "\n"))
 }
 
